@@ -206,7 +206,28 @@ All fixtures are synthetic. Never commit real music or real tags.
 - Go: `gofmt`, small functions, typed structs for the JSON.
 - Comments say what the code does and why, never what it used to do.
 - American spelling. No em dashes in comments, docs or commit messages.
-- Commits: one change each, the message says what and why.
+- Commits: one change each; see Commits.
+
+## Commits
+
+Subject `area[, area]: summary`: lowercase, imperative, no period at the
+end. The area is the changed package's path relative to the module
+(`regions`, `host`), a top-level directory (`doc`), or `all`. The body is
+wrapped at 72 columns and reads like a release note: what changes for
+people using the tool or the package, and why, not how the code changed.
+The last line is the `Co-Authored-By` trailer when an agent wrote the
+change.
+
+`.githooks/commit-msg` checks the subject and the line lengths. A fresh
+clone turns it on once with:
+
+    git config core.hooksPath .githooks
+
+That turns off the hooks in `.git/hooks`. A checkout that keeps hooks of
+its own there runs this one from `.git/hooks/commit-msg` instead:
+
+    #!/bin/sh
+    exec "$(git rev-parse --show-toplevel)/.githooks/commit-msg" "$@"
 
 ## Problems and notes
 
