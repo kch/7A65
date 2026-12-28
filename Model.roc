@@ -55,8 +55,33 @@ Model :: [].{
 	]
 
 	## A rating on the scale its tag uses: an ID3 popularimeter byte (0-255),
-	## stars (0-5), or a percentage. Stars derive from any of them.
-	Rating : [Popm(U8), Stars(U8), Percent(U8)]
+	## stars (0-5), or a percentage. Stars derive from any of them. Star
+	## counts and percentages are checked when built, so none is out of range.
+	Rating : [Popm(U8), Stars(StarCount), Percent(Percentage)]
+
+	## A star count, 0 to 5.
+	StarCount :: U8.{
+		from : U8 -> Try(StarCount, [OutOfRange])
+		from = |n| if (n <= 5) Ok(StarCount.(n)) else Err(OutOfRange)
+
+		count : StarCount -> U8
+		count = |StarCount.(n)| n
+
+		is_eq : StarCount, StarCount -> Bool
+		is_eq = |StarCount.(a), StarCount.(b)| a == b
+	}
+
+	## A percentage, 0 to 100.
+	Percentage :: U8.{
+		from : U8 -> Try(Percentage, [OutOfRange])
+		from = |n| if (n <= 100) Ok(Percentage.(n)) else Err(OutOfRange)
+
+		value : Percentage -> U8
+		value = |Percentage.(n)| n
+
+		is_eq : Percentage, Percentage -> Bool
+		is_eq = |Percentage.(a), Percentage.(b)| a == b
+	}
 
 	## A track or disc position. Either half can be missing on its own:
 	## "3", "3/12" and "/12" all turn up.
@@ -123,13 +148,20 @@ Model :: [].{
 		Missing => Missing
 	}
 
-	## Stars from a rating on any scale. A percentage rounds to the nearest
-	## fifth; a star count past 5 gives none.
-	stars : Rating -> Opt(U8)
+	## Stars from a rating on any scale; a percentage rounds to the nearest fifth.
+	stars : Rating -> U8
 	stars = |r| match r {
-		Popm(p) => Known(Model.popm_stars(p))
-		Stars(n) => if (n <= 5) Known(n) else Missing
-		Percent(p) => if (p <= 100) Known((p + 10) // 20) else Missing
+		Popm(p) => Model.popm_stars(p)
+		Stars(s) => s.count()
+		Percent(p) => (p.value() + 10) // 20
+	}
+
+	## The rating's number on its own scale.
+	rating_value : Rating -> U8
+	rating_value = |r| match r {
+		Popm(p) => p
+		Stars(s) => s.count()
+		Percent(p) => p.value()
 	}
 
 	## Stars from a POPM rating, on the scale Windows Media Player writes:
@@ -176,6 +208,10 @@ Model :: [].{
 expect Model.position(Known("3/12")) == { number: Known(3), total: Known(12) }
 expect Model.position(Known("/12")) == { number: Missing, total: Known(12) }
 expect Model.year_of("1999-12-24") == Known(1999)
-expect Model.stars(Popm(196)) == Known(4)
-expect Model.stars(Percent(80)) == Known(4)
-expect Model.stars(Stars(9)) == Missing
+expect Model.stars(Popm(196)) == 4
+expect Model.StarCount.from(9) == Err(OutOfRange)
+expect Model.Percentage.from(101) == Err(OutOfRange)
+expect match Model.Percentage.from(80) {
+	Ok(p) => Model.stars(Percent(p)) == 4
+	Err(_) => False
+}

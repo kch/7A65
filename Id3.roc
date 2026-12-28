@@ -867,16 +867,13 @@ Id3 :: [].{
 			)
 			.concat(
 				match c.rating {
-					Known(Popm(v)) | Known(Stars(v)) | Known(Percent(v)) => [("rating", JsonOut.num(v.to_u64()))]
+					Known(r) => [("rating", JsonOut.num(Model.rating_value(r).to_u64()))]
 					Missing => []
 				},
 			)
 			.concat(
 				match c.rating {
-					Known(r) => match Model.stars(r) {
-						Known(count) => [("stars", JsonOut.num(count.to_u64()))]
-						Missing => []
-					}
+					Known(r) => [("stars", JsonOut.num(Model.stars(r).to_u64()))]
 					Missing => []
 				},
 			)
@@ -939,7 +936,6 @@ expect {
 		and c.comment == Known("a note")
 		and c.date == Known("1999-12-24")
 		and Model.year(c) == Known(1999)
-		and c.rating == Known(Popm(196))
 		and c.rating == Known(Popm(196))
 		and (t.frames.get(9) ?? { id: "", size: 0, flags: [], warnings: [], body: Encrypted }).body == Picture({ mime: "image/png", kind: 3, desc: "front", size: 4, data: [1, 2, 3, 4] })
 		and t.clean.pictures == 1

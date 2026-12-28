@@ -249,8 +249,14 @@ Flac :: [].{
 		date = Flac.first(comments, ["DATE", "YEAR"])
 		# RATING has no fixed scale: up to 5 reads as stars, up to 100 as a percentage.
 		rating = match Flac.number(Flac.first(comments, ["RATING"])) {
-			Known(r) if r <= 5 => Known(Stars(r.to_u8_wrap()))
-			Known(r) if r <= 100 => Known(Percent(r.to_u8_wrap()))
+			Known(r) if r <= 5 => match Model.StarCount.from(r.to_u8_wrap()) {
+				Ok(stars) => Known(Stars(stars))
+				Err(_) => Missing
+			}
+			Known(r) if r <= 100 => match Model.Percentage.from(r.to_u8_wrap()) {
+				Ok(percent) => Known(Percent(percent))
+				Err(_) => Missing
+			}
 			_ => Missing
 		}
 		{
@@ -396,6 +402,10 @@ expect {
 		.concat(Flac.sample_block(1, True, List.repeat(0, 8)))
 	t = Flac.read(region)
 	c = t.clean
+	rated = match c.rating {
+		Known(r) => (Model.stars(r), Model.rating_value(r))
+		Missing => (0, 0)
+	}
 	t.warnings == ["key ARTIST appears 2 times", "key GENRE appears 2 times", "key COMMENT appears 2 times"]
 		and t.frames.len() == 19
 		and c.title == Known("Sample Title")
@@ -409,7 +419,7 @@ expect {
 		and c.genres == ["Alpha", "Beta"]
 		and c.comment == Known("first")
 		and c.compilation == Known(True)
-		and c.rating == Known(Percent(80))
+		and rated == (4, 80)
 		and c.pictures == 1
 		and c.lyrics
 }
