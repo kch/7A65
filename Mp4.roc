@@ -361,9 +361,12 @@ Mp4 :: [].{
 				}
 			},
 			comment: text("\u(a9)cmt"),
+			# A number gets the checks text gets. 0 is no tempo, since a number
+			# can't be left empty.
 			bpm: match bpm {
-				Known(n) if n > 0 and n <= 999 => Known(n * 100)
-				_ => Model.tempo_from(text("tmpo"))
+				Known(0) => Missing
+				Known(n) => Model.tempo_from(Known(n.to_str()))
+				Missing => Model.tempo_from(text("tmpo"))
 			},
 			key: Model.key_from(free(key_names)),
 			energy: Model.energy_from(free(["com.apple.iTunes:EnergyLevel", "com.apple.iTunes:ENERGYLEVEL"])),
@@ -654,4 +657,11 @@ expect {
 	t = Mp4.read(moov_with(items))
 	t.frames.map(|f| f.flags) == [["utf-8"], ["jpeg"], ["png"]]
 		and t.frames.map(|f| f.body).get(0) == Ok(Text([Model.plain("")]))
+}
+
+# A tempo stored as a number is checked like one stored as text: 20 to 999
+# BPM is Known, outside that range Invalid, and 0 is no tempo.
+expect {
+	bpm = |tmpo| Mp4.read(moov_with(box("tmpo".to_utf8(), data_box(21, tmpo)))).clean.bpm
+	bpm([0, 120]) == Known(12000) and bpm([0, 19]) == Invalid("19") and bpm([0x03, 0xE8]) == Invalid("1000") and bpm([0, 0]) == Missing
 }
