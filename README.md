@@ -36,8 +36,10 @@ file with all of its frames, so you can see what each tag says on its own.
 **Brief** (`--brief`) shows what a music app would: title, artist, album,
 album artist, track and disc, year, genre, composer, grouping, work and
 movement, comment, rating, plus a DJ section with key (as "Am · 8A"), BPM,
-energy and any DJ software data. Fields that were repaired are listed at the
-bottom; values that couldn't be read are shown in red.
+energy and any DJ software data. Traktor's own analysis of an MP3 gets a
+line of its own: its tempo, key, cue points and loops, and the day it was
+analyzed. Fields that were repaired are listed at the bottom; values that
+couldn't be read are shown in red.
 
 **Cover** (`--cover`, with `--brief`) draws the front cover in a square box
 to the left. It works in kitty, Ghostty, WezTerm, iTerm2, Rex and other

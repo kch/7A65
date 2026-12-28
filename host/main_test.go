@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -783,5 +784,116 @@ func TestCompressedFrame(t *testing.T) {
 	}
 	if got, _ := io.ReadAll(r); !bytes.Equal(got, plain) {
 		t.Errorf("inflated %q, want %q", got, plain)
+	}
+}
+
+// trmd is one chunk of Traktor's analysis, its ID stored with the bytes
+// reversed, holding either kids or a payload.
+func trmd(id string, payload []byte, kids ...[]byte) []byte {
+	if len(kids) > 0 {
+		payload = bytes.Join(kids, nil)
+	}
+	b := []byte{id[3], id[2], id[1], id[0]}
+	b = binary.LittleEndian.AppendUint32(b, uint32(len(payload)))
+	b = binary.LittleEndian.AppendUint32(b, uint32(len(kids)))
+	return append(b, payload...)
+}
+
+// trmdCue is one cue as CUEP stores it, with an ASCII name.
+func trmdCue(name string, kind int32, start, length float64, hotcue int32) []byte {
+	b := le32(1)
+	b = append(b, le32(len(name))...)
+	for _, r := range name {
+		b = binary.LittleEndian.AppendUint16(b, uint16(r))
+	}
+	b = append(b, le32(0)...)
+	b = binary.LittleEndian.AppendUint32(b, uint32(kind))
+	b = binary.LittleEndian.AppendUint64(b, math.Float64bits(start))
+	b = binary.LittleEndian.AppendUint64(b, math.Float64bits(length))
+	b = append(b, le32(-1)...)
+	return binary.LittleEndian.AppendUint32(b, uint32(hotcue))
+}
+
+// traktorData is a TRAKTOR4 frame's data: version 7, analyzed 2016-03-02,
+// 126 BPM in A minor, a grid marker, four cue points and a loop.
+func traktorData() []byte {
+	cues := [][]byte{
+		trmdCue("AutoGrid", 4, 12.5, 0, 0),
+		trmdCue("Intro", 0, 1000, 0, 1),
+		trmdCue("n.n.", 0, 30000, 0, -1),
+		trmdCue("Out", 2, 300000, 0, -1),
+		trmdCue("", 3, 0, 0, -1),
+		trmdCue("Drop", 5, 61000.25, 1904.7619, 2),
+	}
+	cuep := append(le32(len(cues)), bytes.Join(cues, nil)...)
+	f32 := func(x float32) []byte { return binary.LittleEndian.AppendUint32(nil, math.Float32bits(x)) }
+	return trmd("TRMD", nil,
+		trmd(" HDR", nil, trmd("FMOD", []byte{2, 3, 0xE0, 0x07}), trmd("VRSN", le32(7))),
+		trmd("DATA", nil, trmd("HBPM", f32(126)), trmd("BPMQ", f32(1)), trmd("MKEY", le32(21)), trmd("CUEP", cuep)),
+	)
+}
+
+func traktorFrame(data []byte) []byte {
+	return frame24("PRIV", append([]byte("TRAKTOR4\x00"), data...))
+}
+
+// A TRAKTOR4 frame is decoded: one line in the brief view, the analysis in
+// the clean record and on the frame in the JSON. Data that can't be read
+// leaves the frame as stored, with a warning --check reports.
+func TestTraktor(t *testing.T) {
+	data := traktorData()
+	path := writeFile(t, "dj.mp3", v24Appended(frame24("TIT2", text("Set Opener")), traktorFrame(data)), []byte{0xFF, 0xFB, 0x90, 0})
+	var out, errs bytes.Buffer
+	if code := runWith([]string{"--text", "--brief", path}, nil, &out, &errs, false); code != 0 {
+		t.Fatalf("exit %d: %s", code, errs.String())
+	}
+	if want := "\nTraktor       126.00 BPM · Am · 4 cues, 1 loop · analyzed 2016-03-02\n"; !strings.Contains(out.String(), want) {
+		t.Errorf("brief lacks %q:\n%s", want, out.String())
+	}
+	if strings.Contains(out.String(), "DJ data") {
+		t.Errorf("brief names Traktor twice:\n%s", out.String())
+	}
+
+	out.Reset()
+	run([]string{"--json", path}, &out, &out, false)
+	analysis := `{"version":7,"analyzed":"2016-03-02","bpm":126,"bpm_quality":100,"key":"Am","camelot":"8A",` +
+		`"cues":[{"name":"Intro","kind":"cue","start_ms":1000,"hotcue":1},{"name":"n.n.","kind":"cue","start_ms":30000},{"name":"Out","kind":"fade-out","start_ms":300000},{"name":"","kind":"load","start_ms":0}],` +
+		`"loops":[{"name":"Drop","start_ms":61000.25,"length_ms":1904.7619,"hotcue":2}],` +
+		`"grid":[{"name":"AutoGrid","start_ms":12.5,"hotcue":0}]}`
+	for _, want := range []string{
+		`"dj_data":["Traktor"],"traktor":` + analysis,
+		fmt.Sprintf(`"type":"traktor","owner":"TRAKTOR4","data_size":%d,"traktor":%s}`, len(data), analysis),
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("JSON lacks %s:\n%s", want, out.String())
+		}
+	}
+	tag := runJSON(t, path)[0].Tags[0]
+	if a := tag.Clean.Traktor; a == nil || *a.BPM != 126 || *a.Key != "Am" || len(a.Cues) != 4 || len(a.Loops) != 1 || len(a.Grid) != 1 || *a.Loops[0].HotCue != 2 {
+		t.Errorf("clean traktor %+v", a)
+	}
+
+	out.Reset()
+	run([]string{"--text", path}, &out, &out, false)
+	for _, want := range []string{
+		"PRIV  TRAKTOR4, " + bytesText(uint64(len(data))) + ": version 7 · 126 BPM (quality 100%) · Am (8A) · 4 cues, 1 loop, 1 grid marker · analyzed 2016-03-02\n",
+		"load      0:00.000\n",
+		"grid      0:00.013  \"AutoGrid\"  hot cue 1\n",
+		"loop      1:01.000 for 1.905 s  \"Drop\"  hot cue 3\n",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("full view lacks %q:\n%s", want, out.String())
+		}
+	}
+
+	broken := writeFile(t, "broken.mp3", v24Appended(traktorFrame(data[:len(data)-1])), []byte{0xFF, 0xFB, 0x90, 0})
+	out.Reset()
+	if code := runWith([]string{"--check", broken}, nil, &out, &errs, false); code != exitDataErr || !strings.Contains(out.String(), "ID3v2.4.0 PRIV: Traktor data could not be read: chunk \"TRMD\" says") {
+		t.Errorf("--check: exit %d, output %q", code, out.String())
+	}
+	out.Reset()
+	runWith([]string{"--text", "--brief", broken}, nil, &out, &errs, false)
+	if !strings.Contains(out.String(), "\nDJ data       Traktor\n") {
+		t.Errorf("brief of unreadable data:\n%s", out.String())
 	}
 }

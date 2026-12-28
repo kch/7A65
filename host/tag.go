@@ -73,6 +73,7 @@ type Clean struct {
 	Camelot       *string  `json:"camelot"`
 	Energy        *uint64  `json:"energy"`
 	DJData        []string `json:"dj_data"`
+	Traktor       *Traktor `json:"traktor"`
 	Compilation   *bool    `json:"compilation"`
 	Rating        *uint64  `json:"rating"`
 	Stars         *uint64  `json:"stars"`
@@ -86,6 +87,30 @@ type Clean struct {
 	Lyrics        bool     `json:"lyrics"`
 	Fixed         []Fix    `json:"fixed"`
 	Invalid       []Raw    `json:"invalid"`
+}
+
+// Traktor is the analysis Traktor keeps in a TRAKTOR4 PRIV frame. Times are
+// in milliseconds and hot cue slots count from 0, as stored.
+type Traktor struct {
+	Version    *int64       `json:"version"`
+	Analyzed   *string      `json:"analyzed"`
+	BPM        *float64     `json:"bpm"`
+	BPMQuality *uint64      `json:"bpm_quality"`
+	Key        *string      `json:"key"`
+	Camelot    *string      `json:"camelot"`
+	Cues       []TraktorCue `json:"cues"`
+	Loops      []TraktorCue `json:"loops"`
+	Grid       []TraktorCue `json:"grid"`
+}
+
+// TraktorCue is a cue point, a loop or a grid marker. Only a cue point has
+// a kind, and only a loop a length.
+type TraktorCue struct {
+	Name     string  `json:"name"`
+	Kind     string  `json:"kind"`
+	StartMS  float64 `json:"start_ms"`
+	LengthMS float64 `json:"length_ms"`
+	HotCue   *uint64 `json:"hotcue"`
 }
 
 // Fix is a clean field repaired from what the tag held, and how.
@@ -148,6 +173,8 @@ type Frame struct {
 	// A compressed frame's zlib stream, for whoever wants to inflate it.
 	DataBase64       string  `json:"data_base64"`
 	DecompressedSize *uint64 `json:"decompressed_size"`
+	// A TRAKTOR4 PRIV frame's decoded analysis.
+	Traktor *Traktor `json:"traktor"`
 }
 
 // decodeTag decodes the parser's JSON for one tag.

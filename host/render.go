@@ -1,10 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
+	"math"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -80,6 +83,9 @@ func renderTag(w io.Writer, p palette, t Tag) {
 		field("energy", strconv.FormatUint(*c.Energy, 10))
 	}
 	field("dj data", strings.Join(c.DJData, ", "))
+	if c.Traktor != nil {
+		field("traktor", traktorLine(*c.Traktor))
+	}
 	field("composer", str(c.Composer))
 	field("grouping", str(c.Grouping))
 	field("work", str(c.Work))
@@ -111,6 +117,11 @@ func renderTag(w io.Writer, p palette, t Tag) {
 			}
 			value := cut(frameText(f))
 			fmt.Fprintf(w, "    %s%-*s%s  %s%s\n", p.green, width, clean(f.ID), p.reset, clean(value), extra)
+			if f.Traktor != nil {
+				for _, m := range traktorMarks(*f.Traktor) {
+					fmt.Fprintf(w, "          %s%s%s\n", p.dim, clean(m), p.reset)
+				}
+			}
 			for _, m := range f.Warnings {
 				fmt.Fprintf(w, "          %s! %s%s\n", p.yellow, clean(m), p.reset)
 			}
@@ -164,6 +175,12 @@ func frameText(f Frame) string {
 		return fmt.Sprintf("%s rating %d, played %d", f.Email, num(f.Rating), num(f.Count))
 	case "owned":
 		return fmt.Sprintf("%s, %s: %s", f.Owner, bytesText(num(f.DataSize)), f.Preview)
+	case "traktor":
+		s := fmt.Sprintf("%s, %s", f.Owner, bytesText(num(f.DataSize)))
+		if f.Traktor != nil {
+			s += ": " + traktorFrameText(*f.Traktor)
+		}
+		return s
 	case "object":
 		return fmt.Sprintf("%s %s, %s", f.Mime, quote(f.File), bytesText(num(f.DataSize)))
 	case "compressed":
@@ -179,6 +196,116 @@ func frameText(f Frame) string {
 		}
 		return fmt.Sprintf("%s: %s", bytesText(uint64(f.Size)), f.Preview)
 	}
+}
+
+// traktorLine is one line for Traktor's analysis: the tempo to two decimals,
+// the key, how many cue points and loops it has, and the day it was
+// analyzed. It is empty when the analysis holds none of them.
+func traktorLine(a Traktor) string {
+	var parts []string
+	if a.BPM != nil {
+		parts = append(parts, fmt.Sprintf("%.2f BPM", *a.BPM))
+	}
+	if a.Key != nil {
+		parts = append(parts, *a.Key)
+	}
+	var marks []string
+	if n := len(a.Cues); n > 0 {
+		marks = append(marks, plural(n, "cue"))
+	}
+	if n := len(a.Loops); n > 0 {
+		marks = append(marks, plural(n, "loop"))
+	}
+	if len(marks) > 0 {
+		parts = append(parts, strings.Join(marks, ", "))
+	}
+	if a.Analyzed != nil {
+		parts = append(parts, "analyzed "+*a.Analyzed)
+	}
+	return strings.Join(parts, " · ")
+}
+
+// traktorFrameText is everything a Traktor frame says, as stored: the
+// layout version, the tempo as its 32-bit float reads and its quality, the
+// key in both notations, every kind of cue counted, and the analysis day.
+func traktorFrameText(a Traktor) string {
+	var parts []string
+	if a.Version != nil {
+		parts = append(parts, fmt.Sprintf("version %d", *a.Version))
+	}
+	if a.BPM != nil {
+		bpm := strconv.FormatFloat(*a.BPM, 'f', -1, 32) + " BPM"
+		if a.BPMQuality != nil {
+			bpm += fmt.Sprintf(" (quality %d%%)", *a.BPMQuality)
+		}
+		parts = append(parts, bpm)
+	}
+	if a.Key != nil && a.Camelot != nil {
+		parts = append(parts, *a.Key+" ("+*a.Camelot+")")
+	}
+	parts = append(parts, fmt.Sprintf("%s, %s, %s", plural(len(a.Cues), "cue"), plural(len(a.Loops), "loop"), plural(len(a.Grid), "grid marker")))
+	if a.Analyzed != nil {
+		parts = append(parts, "analyzed "+*a.Analyzed)
+	}
+	return strings.Join(parts, " · ")
+}
+
+// traktorMarks is a line for each cue point, loop and grid marker, in the
+// order they come in the track: the kind, the time, a loop's length, the
+// name, and the hot cue numbered from 1 as Traktor shows it.
+func traktorMarks(a Traktor) []string {
+	type mark struct {
+		start float64
+		text  string
+	}
+	var marks []mark
+	add := func(label string, c TraktorCue, loop bool) {
+		s := fmt.Sprintf("%-8s %9s", label, clock(c.StartMS))
+		if loop {
+			s += fmt.Sprintf(" for %.3f s", c.LengthMS/1000)
+		}
+		if c.Name != "" {
+			s += "  " + strconv.Quote(c.Name)
+		}
+		if c.HotCue != nil {
+			s += fmt.Sprintf("  hot cue %d", *c.HotCue+1)
+		}
+		marks = append(marks, mark{c.StartMS, s})
+	}
+	for _, c := range a.Grid {
+		add("grid", c, false)
+	}
+	for _, c := range a.Cues {
+		add(c.Kind, c, false)
+	}
+	for _, c := range a.Loops {
+		add("loop", c, true)
+	}
+	slices.SortStableFunc(marks, func(x, y mark) int { return cmp.Compare(x.start, y.start) })
+	out := make([]string, len(marks))
+	for i, m := range marks {
+		out[i] = m.text
+	}
+	return out
+}
+
+// clock is a time in milliseconds as minutes, seconds and milliseconds:
+// "1:02.211", "-0:00.012".
+func clock(ms float64) string {
+	sign := ""
+	if ms < 0 {
+		sign = "-"
+	}
+	t := int64(math.Round(math.Abs(ms)))
+	return fmt.Sprintf("%s%d:%02d.%03d", sign, t/60000, t%60000/1000, t%1000)
+}
+
+// plural is a count with its noun, "1 cue" or "4 cues".
+func plural(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
 }
 
 // clean makes tag text safe for a terminal: control characters, escape
@@ -302,8 +429,17 @@ func renderBrief(w io.Writer, r FileResult, color bool, mode coverMode, terminal
 		if c.Energy != nil {
 			field("Energy", strconv.FormatUint(*c.Energy, 10), "")
 		}
-		if len(c.DJData) > 0 {
-			field("DJ data", strings.Join(c.DJData, ", "), "")
+		// A decoded Traktor analysis gets a line of its own in place of its
+		// name among the DJ data.
+		dj := c.DJData
+		if c.Traktor != nil {
+			if line := traktorLine(*c.Traktor); line != "" {
+				field("Traktor", line, "")
+				dj = slices.DeleteFunc(slices.Clone(dj), func(app string) bool { return app == "Traktor" })
+			}
+		}
+		if len(dj) > 0 {
+			field("DJ data", strings.Join(dj, ", "), "")
 		}
 		field("Comments", str(c.Comment), p.dim)
 		if c.Stars != nil {
