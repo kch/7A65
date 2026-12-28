@@ -60,6 +60,16 @@ func (a Audio) MarshalJSON() ([]byte, error) {
 // after it that tell whether the bit rate varies.
 const audioWindow = 64 << 10
 
+// audioSearch is how much is read, past the zero bytes it starts with, of
+// a stretch whose first audioWindow bytes show no frame: room for the
+// remnant of a tag with a picture in it. The Roc reader searches a stretch
+// sent whole as far (Mpeg.search_len).
+const audioSearch = 1 << 20
+
+// zeroChunk is how much is read at a time looking for the end of the zero
+// bytes a stretch starts with, which some writers pad with after the tags.
+const zeroChunk = 64 << 10
+
 // maxWalk is the longest stretch of MPEG audio --deep sends the Roc reader
 // whole, so it can count the frames of a stream with no info frame. A
 // longer one is sent as its start, like without --deep, and its length
@@ -143,13 +153,32 @@ func packAudio(b []byte, f io.ReaderAt, parts []audioPart) error {
 	return nil
 }
 
+// pastZeros is where the zero bytes s starts with end, at most at its end.
+func pastZeros(f io.ReaderAt, s regions.Span) (int64, error) {
+	b := make([]byte, zeroChunk)
+	for at := s.Start; at < s.End; at += zeroChunk {
+		n, err := f.ReadAt(b[:min(zeroChunk, s.End-at)], at)
+		if i := slices.IndexFunc(b[:n], func(x byte) bool { return x != 0 }); i >= 0 {
+			return at + int64(i), nil
+		}
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return 0, err
+		}
+	}
+	return s.End, nil
+}
+
 // audioParts is what the Roc reader needs for a file's audio: a FLAC
 // file's metadata with the size of its audio frames, an MP4 file's moov
 // box, or the first bytes of each stretch of MPEG audio, all of it with
 // deep. found is in file order; regions in the middle of the audio split
-// it. The first stretch's bytes are head when it is given, else read from
-// the file like the rest.
-func audioParts(f io.ReaderAt, l regions.Layout, found []regions.Region, head []byte, deep bool) ([]audioPart, error) {
+// it. The first stretch's bytes are head when it is given, else the
+// first window bytes of each stretch are read from the file, past the
+// zero bytes it starts with when window is audioSearch.
+func audioParts(f io.ReaderAt, l regions.Layout, found []regions.Region, head []byte, deep bool, window int64) ([]audioPart, error) {
 	if i := slices.IndexFunc(found, func(r regions.Region) bool { return r.Kind == regions.FLAC }); i >= 0 {
 		return []audioPart{{size: l.Between.Len(), bytes: found[i].Bytes}}, nil
 	}
@@ -166,7 +195,14 @@ func audioParts(f io.ReaderAt, l regions.Layout, found []regions.Region, head []
 			parts = append(parts, audioPart{size: s.Len(), bytes: head[:min(int64(len(head)), s.Len())]})
 			continue
 		}
-		b := make([]byte, min(s.Len(), audioWindow))
+		if window == audioSearch {
+			start, err := pastZeros(f, s)
+			if err != nil {
+				return nil, err
+			}
+			s.Start = start
+		}
+		b := make([]byte, min(s.Len(), window))
 		if _, err := f.ReadAt(b, s.Start); err != nil && err != io.EOF {
 			return nil, err
 		}
@@ -176,22 +212,25 @@ func audioParts(f io.ReaderAt, l regions.Layout, found []regions.Region, head []
 }
 
 // readAudio asks the Roc reader about a file's audio, from the layout's
-// head first and, when that shows nothing and the audio runs past it, from
-// a longer read; with deep, from all of each stretch of MPEG audio. It
+// head first and, while that shows nothing and the audio runs past it,
+// from longer reads; with deep, from all of each stretch of MPEG audio. It
 // returns the reader's JSON, empty when it found no audio.
 func readAudio(f io.ReaderAt, l regions.Layout, found []regions.Region, deep bool) ([]byte, error) {
-	parts, err := audioParts(f, l, found, l.Head, deep)
+	parts, err := audioParts(f, l, found, l.Head, deep, audioWindow)
 	if err != nil {
 		return nil, err
 	}
 	raw, err := askAudio(f, parts)
-	if err != nil || len(raw) > 0 || len(parts) == 0 || parts[0].size <= parts[0].sent() {
-		return raw, err
+	for _, window := range []int64{audioWindow, audioSearch} {
+		if err != nil || len(raw) > 0 || len(parts) == 0 || parts[0].size <= parts[0].sent() {
+			return raw, err
+		}
+		if parts, err = audioParts(f, l, found, nil, deep, window); err != nil {
+			return nil, err
+		}
+		raw, err = askAudio(f, parts)
 	}
-	if parts, err = audioParts(f, l, found, nil, deep); err != nil {
-		return nil, err
-	}
-	return askAudio(f, parts)
+	return raw, err
 }
 
 // askAudio hands the parts to the Roc reader, packed in a buffer it takes

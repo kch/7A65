@@ -400,22 +400,37 @@ Mpeg :: [].{
 	past_margin : U64 -> U64
 	past_margin = |counted| U64.max(65536, counted // 100)
 
-	## How far into all of a stretch of audio its first frame is looked for:
-	## as far as the host reads of a stretch it sends the start of. Bytes
-	## that show no frame by then are taken as holding no stream.
+	## How far into all of a stretch of audio its first frame is looked for,
+	## past the zero bytes it starts with: as far as the host reads of a
+	## stretch it sends the start of, room for the remnant of a tag with a
+	## picture in it. Bytes that show no frame by then are taken as holding
+	## no stream.
 	search_len : U64
-	search_len = 65536
+	search_len = 1_048_576
+
+	## How many zero bytes `b` starts with: padding some writers leave after
+	## the tags, before the first frame.
+	zeros : List(U8) -> U64
+	zeros = |b| {
+		var $i = 0
+		while $i < b.len() and Bytes.byte(b, $i) == 0 {
+			$i = $i + 1
+		}
+		$i
+	}
 
 	## The stream whose first bytes are `b`, from `audio` bytes of audio,
 	## or all of them when `reach` is `Whole`. The bytes before the first
-	## frame aren't audio.
+	## frame aren't audio, and its search starts past the zero bytes.
 	stream : U64, List(U8), Model.Reach -> Try(Model.MpegStream, [NoFrame])
 	stream = |audio, b, reach| {
+		lead = Mpeg.zeros(b)
 		searched = match reach {
-			Whole => b.take_first(Mpeg.search_len)
-			Start => b
+			Whole => b.sublist({ start: lead, len: Mpeg.search_len })
+			Start => b.drop_first(lead)
 		}
-		{ at, header: first } = Mpeg.first_frame(searched, audio <= searched.len())?
+		{ at: found, header: first } = Mpeg.first_frame(searched, audio <= lead + searched.len())?
+		at = lead + found
 		bytes = Bytes.sat_sub(audio, at)
 		# Decoders skip an info frame, which holds no sound, so a walk starts
 		# at the frame after it.
@@ -817,11 +832,16 @@ expect {
 }
 
 # All of a stretch is searched for its first frame only as far as the host
-# reads of its start, so a stray sync deep in other data is no stream.
+# reads of its start, past the zero bytes it starts with, so a stray sync
+# deep in other data is no stream.
 expect {
-	far = List.repeat(0, Mpeg.search_len).concat(frames_128(3))
+	far = [1].concat(List.repeat(0, Mpeg.search_len)).concat(frames_128(3))
+	zeros = List.repeat(0, Mpeg.search_len + 1000).concat(frames_128(3))
 	near = List.repeat(0, 1000).concat(frames_128(3))
-	walked(far).is_err() and walked(near) == Ok(Walked({ frames: 3, bytes: 1251, vbr: False, skipped: 0, tail: Clean }))
+	walked(far).is_err()
+		and walked(zeros) == Ok(Walked({ frames: 3, bytes: 1251, vbr: False, skipped: 0, tail: Clean }))
+		and walked(near) == Ok(Walked({ frames: 3, bytes: 1251, vbr: False, skipped: 0, tail: Clean }))
+		and Mpeg.stream(5000, List.repeat(0, 1000).concat(frames_128(3)), Start).map_ok(|s| s.length) == Ok(Sized({ bytes: 4000, vbr: False }))
 }
 
 ## An Info frame counting 10 frames of 417 bytes, the info frame among

@@ -69,6 +69,19 @@ func TestAudioPastTheHead(t *testing.T) {
 	}
 }
 
+// A first frame past the first 64 KB is found by a longer read: after zero
+// padding of any length, or after up to a megabyte of other bytes, such as
+// the remnant of a tag with a picture in it.
+func TestAudioFarIn(t *testing.T) {
+	junk := bytes.Repeat([]byte{0x89, 0x50, 0x4E, 0x47}, 100<<10/4)
+	for name, before := range map[string][]byte{"zeros": make([]byte, 2<<20), "remnant": junk} {
+		path := writeFile(t, name+".mp3", v23Tag(frame23("TIT2", text("Far"))), before, stream(10))
+		if a := runJSON(t, path)[0].Audio; a == nil || num(a.Frames) != 10 || a.How != "xing" {
+			t.Errorf("%s: audio %+v", name, a)
+		}
+	}
+}
+
 // Two streams with a tag between them: without --deep the audio runs past
 // what the first info frame counts, which is a note; with --deep each
 // stream is read on its own.
