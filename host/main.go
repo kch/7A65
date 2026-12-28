@@ -71,7 +71,7 @@ func run(args []string, stdout, stderr io.Writer, terminal bool) int {
 	enc := json.NewEncoder(stdout)
 	enc.SetEscapeHTML(false)
 	for i, path := range files {
-		r := readFileWith(path, text && brief && cover)
+		r := readFileWith(path, terminal && text && brief && cover)
 		if r.Error != "" {
 			status = 1
 		}
@@ -80,7 +80,7 @@ func run(args []string, stdout, stderr io.Writer, terminal bool) int {
 				fmt.Fprintln(stdout)
 			}
 			if brief {
-				renderBrief(stdout, r, true, cover, kittyTerminal(os.Getenv))
+				renderBrief(stdout, r, true, cover, kittyTerminal(os.Getenv), terminal)
 			} else {
 				render(stdout, r, true)
 			}

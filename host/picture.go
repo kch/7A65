@@ -6,15 +6,77 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"os"
 	"strings"
+	"syscall"
+	"unsafe"
 
 	// Cover art is JPEG or PNG; GIF turns up in old tags now and then.
 	_ "image/gif"
 	_ "image/jpeg"
 )
 
-// coverCols and coverRows are the fixed cells a cover takes, left of the text.
-const coverCols, coverRows = 20, 10
+// coverCols is the width a cover takes, left of the text. Its height in rows
+// makes the box square on screen, from the terminal's cell shape.
+const coverCols = 20
+
+// coverBox is the cover's box: cells across and down, and its size in pixels.
+type coverBox struct{ cols, rows, w, h int }
+
+// newCoverBox sizes a square box coverCols wide on cells cellW by cellH pixels.
+func newCoverBox(cellW, cellH int) coverBox {
+	if cellW <= 0 || cellH <= 0 {
+		cellW, cellH = 8, 16
+	}
+	rows := max(1, (coverCols*cellW+cellH/2)/cellH)
+	return coverBox{coverCols, rows, coverCols * cellW, rows * cellH}
+}
+
+// winsize is the terminal's size in cells and in pixels, as the tty reports
+// it; all zero when there is no tty. Pixels are zero when the terminal
+// doesn't report them.
+func winsize() (cols, rows, w, h int) {
+	tty, err := os.Open("/dev/tty")
+	if err != nil {
+		return 0, 0, 0, 0
+	}
+	defer tty.Close()
+	var ws struct{ row, col, x, y uint16 }
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, tty.Fd(), uintptr(syscall.TIOCGWINSZ), uintptr(unsafe.Pointer(&ws))); e != 0 {
+		return 0, 0, 0, 0
+	}
+	return int(ws.col), int(ws.row), int(ws.x), int(ws.y)
+}
+
+// cellSize is the terminal's cell size in pixels; zero when unknown.
+func cellSize() (int, int) {
+	cols, rows, w, h := winsize()
+	if cols == 0 || rows == 0 {
+		return 0, 0
+	}
+	return w / cols, h / rows
+}
+
+// fitted is img scaled to fit w by h pixels without changing its shape,
+// centered on a transparent w by h canvas.
+func fitted(img image.Image, w, h int) *image.NRGBA {
+	r := img.Bounds()
+	fw, fh := w, max(1, r.Dy()*w/max(1, r.Dx()))
+	if fh > h {
+		fw, fh = max(1, r.Dx()*h/max(1, r.Dy())), h
+	}
+	px := sample(img, fw, fh)
+	out := image.NewNRGBA(image.Rect(0, 0, w, h))
+	ox, oy := (w-fw)/2, (h-fh)/2
+	for y := range fh {
+		for x := range fw {
+			p := px[y*fw+x]
+			i := out.PixOffset(ox+x, oy+y)
+			out.Pix[i], out.Pix[i+1], out.Pix[i+2], out.Pix[i+3] = p[0], p[1], p[2], 255
+		}
+	}
+	return out
+}
 
 // kittyTerminal tells whether the terminal's environment vouches for kitty
 // graphics. Rex panes are Ghostty, which draws them. tmux and screen drop the
@@ -33,18 +95,16 @@ func kittyTerminal(env func(string) string) bool {
 	return false
 }
 
-// kittyCover draws a cover over coverCols by coverRows cells from the cursor,
-// which stays where it is. Image data goes in chunks of at most 4096 base64
-// bytes, the most one escape may carry; the terminal sends no replies.
-func kittyCover(data []byte, img image.Image) (string, error) {
-	if !bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")) {
-		var b bytes.Buffer
-		if err := png.Encode(&b, img); err != nil {
-			return "", fmt.Errorf("encoding cover as PNG: %w", err)
-		}
-		data = b.Bytes()
+// kittyCover draws a cover filling box from the cursor, which stays where it
+// is. The picture is fitted and padded to the box's exact pixels, so the
+// terminal never stretches it. Image data goes in chunks of at most 4096
+// base64 bytes, the most one escape may carry; the terminal sends no replies.
+func kittyCover(img image.Image, box coverBox) (string, error) {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, fitted(img, box.w, box.h)); err != nil {
+		return "", fmt.Errorf("encoding cover as PNG: %w", err)
 	}
-	enc := base64.StdEncoding.EncodeToString(data)
+	enc := base64.StdEncoding.EncodeToString(buf.Bytes())
 	var b strings.Builder
 	for first := true; first || enc != ""; first = false {
 		chunk := enc[:min(4096, len(enc))]
@@ -54,7 +114,7 @@ func kittyCover(data []byte, img image.Image) (string, error) {
 			more = 1
 		}
 		if first {
-			fmt.Fprintf(&b, "\x1b_Ga=T,f=100,c=%d,r=%d,C=1,q=2,m=%d;%s\x1b\\", coverCols, coverRows, more, chunk)
+			fmt.Fprintf(&b, "\x1b_Ga=T,f=100,c=%d,r=%d,C=1,q=2,m=%d;%s\x1b\\", box.cols, box.rows, more, chunk)
 		} else {
 			fmt.Fprintf(&b, "\x1b_Gm=%d;%s\x1b\\", more, chunk)
 		}
@@ -62,22 +122,61 @@ func kittyCover(data []byte, img image.Image) (string, error) {
 	return b.String(), nil
 }
 
-// blockCover is img as coverRows lines of coverCols half blocks: each cell
+// blockCover is img as box.rows lines of box.cols half blocks: each cell
 // shows two pixels, the top one in the foreground of ▀ and the bottom one in
-// its background. Each pixel averages the area it covers.
-func blockCover(img image.Image) []string {
-	px := sample(img, coverCols, coverRows*2)
-	lines := make([]string, coverRows)
-	for y := range coverRows {
+// its background. The picture keeps its shape; the padding stays blank.
+func blockCover(img image.Image, box coverBox) []string {
+	pix := halfPixels(fitted(img, box.w, box.h), box)
+	lines := make([]string, box.rows)
+	for y := range box.rows {
 		var b strings.Builder
-		for x := range coverCols {
-			t, u := px[2*y*coverCols+x], px[(2*y+1)*coverCols+x]
-			fmt.Fprintf(&b, "\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm▀", t[0], t[1], t[2], u[0], u[1], u[2])
+		for x := range box.cols {
+			t, u := pix.NRGBAAt(x, 2*y), pix.NRGBAAt(x, 2*y+1)
+			switch {
+			case t.A == 0 && u.A == 0:
+				b.WriteString("\x1b[0m ")
+			case u.A == 0:
+				fmt.Fprintf(&b, "\x1b[0m\x1b[38;2;%d;%d;%dm▀", t.R, t.G, t.B)
+			case t.A == 0:
+				fmt.Fprintf(&b, "\x1b[0m\x1b[38;2;%d;%d;%dm▄", u.R, u.G, u.B)
+			default:
+				fmt.Fprintf(&b, "\x1b[38;2;%d;%d;%dm\x1b[48;2;%d;%d;%dm▀", t.R, t.G, t.B, u.R, u.G, u.B)
+			}
 		}
 		b.WriteString("\x1b[0m")
 		lines[y] = b.String()
 	}
 	return lines
+}
+
+// halfPixels averages a box.w by box.h picture into box.cols by box.rows*2
+// half-block pixels, each a cell wide and half a cell tall. A pixel mostly
+// over padding is transparent.
+func halfPixels(src *image.NRGBA, box coverBox) *image.NRGBA {
+	w, h := box.cols, box.rows*2
+	out := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		y0, y1 := y*box.h/h, max(y*box.h/h+1, (y+1)*box.h/h)
+		for x := range w {
+			x0, x1 := x*box.w/w, max(x*box.w/w+1, (x+1)*box.w/w)
+			var r, g, b, a, n, lit uint64
+			for sy := y0; sy < y1; sy++ {
+				for sx := x0; sx < x1; sx++ {
+					c := src.NRGBAAt(sx, sy)
+					n++
+					if c.A > 0 {
+						r, g, b, lit = r+uint64(c.R), g+uint64(c.G), b+uint64(c.B), lit+1
+					}
+				}
+			}
+			if lit*2 >= n && lit > 0 {
+				a = 255
+				i := out.PixOffset(x, y)
+				out.Pix[i], out.Pix[i+1], out.Pix[i+2], out.Pix[i+3] = uint8(r/lit), uint8(g/lit), uint8(b/lit), uint8(a)
+			}
+		}
+	}
+	return out
 }
 
 // sample scales img to w by h, averaging the source pixels under each one.

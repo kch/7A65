@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -191,14 +192,15 @@ func bytesText(n uint64) string {
 // main tag (the first ID3v2 tag, else the first tag of any kind), then one
 // line naming every tag present. With cover set, the cover art takes a fixed
 // coverCols by coverRows cells to the left, as kitty graphics or half blocks.
-func renderBrief(w io.Writer, r FileResult, color, cover, kitty bool) {
+func renderBrief(w io.Writer, r FileResult, color, cover, kitty, terminal bool) {
 	p := newPalette(color)
-	var lines []string
-	lines = append(lines, fmt.Sprintf("%s%s%s %s%s%s", p.bold, clean(r.Path), p.reset, p.dim, bytesText(uint64(r.Size)), p.reset))
+	var lines []line
+	add := func(text string, hang int) { lines = append(lines, line{text, hang}) }
+	add(fmt.Sprintf("%s%s%s %s%s%s", p.bold, clean(r.Path), p.reset, p.dim, bytesText(uint64(r.Size)), p.reset), 2)
 	if r.Error != "" {
-		lines = append(lines, fmt.Sprintf("%serror: %s%s", p.red, clean(r.Error), p.reset))
+		add(fmt.Sprintf("%serror: %s%s", p.red, clean(r.Error), p.reset), 2)
 	} else if len(r.Tags) == 0 {
-		lines = append(lines, fmt.Sprintf("%sno tags%s", p.dim, p.reset))
+		add(fmt.Sprintf("%sno tags%s", p.dim, p.reset), 0)
 	} else {
 		main := r.Tags[0]
 		for _, t := range r.Tags {
@@ -209,7 +211,7 @@ func renderBrief(w io.Writer, r FileResult, color, cover, kitty bool) {
 		}
 		field := func(label, value string) {
 			if value != "" {
-				lines = append(lines, fmt.Sprintf("%s%-13s%s %s", p.dim, label, p.reset, clean(value)))
+				add(fmt.Sprintf("%s%-13s%s %s", p.dim, label, p.reset, clean(value)), 14)
 			}
 		}
 		of := func(n, total *uint64) string {
@@ -252,32 +254,48 @@ func renderBrief(w io.Writer, r FileResult, color, cover, kitty bool) {
 		for _, t := range r.Tags {
 			names = append(names, tagName(t))
 		}
-		lines = append(lines, fmt.Sprintf("%s%s%s", p.dim, strings.Join(names, ", "), p.reset))
+		add(fmt.Sprintf("%s%s%s", p.dim, strings.Join(names, ", "), p.reset), 0)
+	}
+	// Wrapping and covers fit a terminal; written anywhere else, lines stay
+	// whole and no picture escapes go out.
+	cover = cover && terminal
+	width := 0
+	if terminal {
+		cols, _, _, _ := winsize()
+		width = cols - 2
+		if cover {
+			width -= coverCols + 2
+		}
+	}
+	var text []string
+	for _, l := range lines {
+		text = append(text, wrap(l.text, width, l.hang)...)
 	}
 	if !cover {
-		for _, l := range lines {
+		for _, l := range text {
 			fmt.Fprintln(w, l)
 		}
 		return
 	}
-	for len(lines) < coverRows {
-		lines = append(lines, "")
+	box := newCoverBox(cellSize())
+	for len(text) < box.rows {
+		text = append(text, "")
 	}
 	pad := strings.Repeat(" ", coverCols)
-	left := make([]string, len(lines))
+	left := make([]string, len(text))
 	for i := range left {
 		left[i] = pad
 	}
 	if img, _, err := image.Decode(bytes.NewReader(r.Cover)); err == nil {
 		if kitty {
-			if esc, err := kittyCover(r.Cover, img); err == nil {
+			if esc, err := kittyCover(img, box); err == nil {
 				left[0] = esc + pad
 			}
 		} else {
-			copy(left, blockCover(img))
+			copy(left, blockCover(img, box))
 		}
 	}
-	for i, l := range lines {
+	for i, l := range text {
 		fmt.Fprintf(w, "%s  %s\n", left[i], l)
 	}
 }
@@ -289,3 +307,56 @@ func tagName(t Tag) string {
 	}
 	return map[string]string{"id3v2": "ID3v", "id3v1": "ID3v", "id3v1-enhanced": "Enhanced "}[t.Kind] + t.Version
 }
+
+// line is one line of the brief view, and how far its wrapped continuations
+// are indented.
+type line struct {
+	text string
+	hang int
+}
+
+// sgr matches a color or style escape, which takes no room on screen.
+var sgr = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+// wrap breaks s into lines of at most width visible characters, at the last
+// space that fits or else mid-word, indenting continuations by hang. Escapes
+// count as no width. A width of zero or less leaves s whole.
+func wrap(s string, width, hang int) []string {
+	if width <= 0 || visible(s) <= width {
+		return []string{s}
+	}
+	var out []string
+	var cur strings.Builder
+	n, lastSpace, curWidth := 0, -1, width
+	runes := []rune(s)
+	for i := 0; i < len(runes); i++ {
+		if runes[i] == 0x1b {
+			if m := sgr.FindString(string(runes[i:])); m != "" {
+				cur.WriteString(m)
+				i += len([]rune(m)) - 1
+				continue
+			}
+		}
+		if n == curWidth {
+			text := cur.String()
+			rest := ""
+			if lastSpace >= 0 {
+				text, rest = text[:lastSpace], text[lastSpace+1:]
+			}
+			out = append(out, text)
+			cur.Reset()
+			cur.WriteString(strings.Repeat(" ", hang))
+			cur.WriteString(rest)
+			n, lastSpace, curWidth = hang+visible(rest), -1, width
+		}
+		if runes[i] == ' ' {
+			lastSpace = cur.Len()
+		}
+		cur.WriteRune(runes[i])
+		n++
+	}
+	return append(out, cur.String())
+}
+
+// visible is how many characters of s show on screen, escapes left out.
+func visible(s string) int { return len([]rune(sgr.ReplaceAllString(s, ""))) }
