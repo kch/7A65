@@ -42,6 +42,12 @@ const (
 // and Lyrics3 tags, and in an MP4 file its moov box.
 // It only reads.
 func findRegions(f io.ReaderAt, size int64) (regions []region, notes []string, err error) {
+	return findRegionsWith(f, size, false)
+}
+
+// findRegionsWith is findRegions, leaving picture data in ID3v2 tags unread
+// when skipPictures is set.
+func findRegionsWith(f io.ReaderAt, size int64, skipPictures bool) (regions []region, notes []string, err error) {
 	at := func(off int64, n int64) ([]byte, error) {
 		if off < 0 || n < 0 || off+n > size {
 			return nil, io.ErrUnexpectedEOF
@@ -71,7 +77,11 @@ func findRegions(f io.ReaderAt, size int64) (regions []region, notes []string, e
 			notes = append(notes, fmt.Sprintf("ID3v2 tag at %d runs past the end of the file", off))
 			n = size - off
 		}
-		b, err := at(off, n)
+		read := at
+		if skipPictures {
+			read = func(o, n int64) ([]byte, error) { return sparseID3(at, o, n) }
+		}
+		b, err := read(off, n)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -371,7 +381,7 @@ func readFileWith(path string, cover, deep bool) FileResult {
 		return res
 	}
 	res.Size = st.Size()
-	regions, notes, err := findRegions(f, st.Size())
+	regions, notes, err := findRegionsWith(f, st.Size(), !cover)
 	if err != nil {
 		res.Error = err.Error()
 		res.exit = exitIOErr
@@ -640,4 +650,101 @@ func frameIDAt(b []byte, major byte) bool {
 		}
 	}
 	return true
+}
+
+// pictureHead is how much of a picture frame a sparse read keeps: enough for
+// its encoding, MIME type, picture type and description.
+const pictureHead = 1024
+
+// sparseID3 reads the ID3v2 tag of n bytes at off, except the image data of
+// its picture frames past their first pictureHead bytes, which stays zero:
+// frame sizes and positions are unchanged, so the parser reads the same
+// frames, and pictures keep their sizes. Pictures are nine tenths of the tag
+// bytes in a typical library. Wherever the layout could be misread (tag-level
+// unsynchronization, an ID3v2.4 size that could be syncsafe or plain, an
+// unreadable frame ID, a picture frame that is unsynchronized or
+// compressed), the rest of the tag is read whole.
+func sparseID3(at func(int64, int64) ([]byte, error), off, n int64) ([]byte, error) {
+	if n < 10 {
+		return at(off, n)
+	}
+	head, err := at(off, 10)
+	if err != nil {
+		return nil, err
+	}
+	major, flags := head[3], head[5]
+	if major < 2 || major > 4 || flags&0x80 != 0 {
+		return at(off, n)
+	}
+	buf := make([]byte, n)
+	copy(buf, head)
+	fill := func(from, to int64) error {
+		if to <= from {
+			return nil
+		}
+		b, err := at(off+from, to-from)
+		copy(buf[from:], b)
+		return err
+	}
+	end := min(n, 10+syncsafe(head[6:10]))
+	idLen, hLen := int64(4), int64(10)
+	if major == 2 {
+		idLen, hLen = 3, 6
+	}
+	pos := int64(10)
+	if major >= 3 && flags&0x40 != 0 {
+		if err := fill(10, min(end, 14)); err != nil {
+			return nil, err
+		}
+		ext := int64(binary.BigEndian.Uint32(buf[10:14])) + 4
+		if major == 4 {
+			ext = syncsafe(buf[10:14])
+		}
+		if 10+ext > end {
+			return buf, fill(14, n)
+		}
+		if err := fill(14, 10+ext); err != nil {
+			return nil, err
+		}
+		pos = 10 + ext
+	}
+	for pos+hLen <= end {
+		if err := fill(pos, pos+hLen); err != nil {
+			return nil, err
+		}
+		h := buf[pos : pos+hLen]
+		if h[0] == 0 {
+			break
+		}
+		if !frameIDAt(h, map[byte]byte{2: 2, 3: 3, 4: 4}[major]) {
+			return buf, fill(pos, n)
+		}
+		var size int64
+		switch major {
+		case 2:
+			size = int64(h[3])<<16 | int64(h[4])<<8 | int64(h[5])
+		case 3:
+			size = int64(binary.BigEndian.Uint32(h[4:8]))
+		default:
+			if syncsafe(h[4:8]) != int64(binary.BigEndian.Uint32(h[4:8])) {
+				return buf, fill(pos, n)
+			}
+			size = syncsafe(h[4:8])
+		}
+		data := pos + hLen
+		stop := min(data+size, end)
+		if id := string(h[:idLen]); id == "APIC" || id == "PIC" {
+			// A compressed, encrypted or unsynchronized picture (or one with a data
+			// length indicator) is read whole, since its stored bytes aren't its data.
+			plain := major == 2 || major == 3 && h[9]&0xC0 == 0 || major == 4 && h[9]&0x0F == 0
+			if plain {
+				stop = min(stop, data+pictureHead)
+			}
+		}
+		if err := fill(data, stop); err != nil {
+			return nil, err
+		}
+		pos = data + size
+	}
+	return buf, fill(end, n)
 }

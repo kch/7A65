@@ -608,3 +608,31 @@ func TestCoverSkippedWhereUnsupported(t *testing.T) {
 		t.Errorf("stderr %q, stdout %q", errs.String(), out.String())
 	}
 }
+
+// Skipping picture data changes nothing in the output but the bytes read:
+// the same frames, the same picture sizes, for each ID3v2 version.
+func TestSparsePictures(t *testing.T) {
+	big := bytes.Repeat([]byte{0xAB}, 50000)
+	apic := append(append([]byte{0}, "image/jpeg\x00\x03front\x00"...), big...)
+	pic := append(append([]byte{0}, "JPG\x03front\x00"...), big...)
+	v22 := func(frames ...[]byte) []byte {
+		body := bytes.Join(frames, nil)
+		return append(append([]byte("ID3\x02\x00\x00"), ss(len(body))...), body...)
+	}
+	f22 := func(id string, b []byte) []byte {
+		return append(append([]byte(id), byte(len(b)>>16), byte(len(b)>>8), byte(len(b))), b...)
+	}
+	cases := map[string][]byte{
+		"v2.2": v22(f22("TT2", text("Two")), f22("PIC", pic)),
+		"v2.3": v23Tag(frame23("TIT2", text("Three")), frame23("APIC", apic)),
+		"v2.4": v24Appended(frame24("TIT2", text("Four")), frame24("APIC", apic)),
+	}
+	for name, tag := range cases {
+		path := writeFile(t, name+".mp3", tag, []byte{0xFF, 0xFB, 0x90, 0})
+		full, _ := json.Marshal(readFileWith(path, true, false).Tags)
+		sparse, _ := json.Marshal(readFileWith(path, false, false).Tags)
+		if !bytes.Equal(full, sparse) {
+			t.Errorf("%s: sparse read differs:\n%s\n%s", name, full, sparse)
+		}
+	}
+}
