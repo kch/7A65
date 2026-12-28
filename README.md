@@ -78,9 +78,10 @@ numbers come from:
 - `xing`: an MP3's info frame (Xing, Info or VBRI), which counts its frames
 - `estimate`: an MP3 without one, from the audio's size and the first
   frame's bit rate; exact for a constant bit rate
-- `counted`: an MP3 without one, with `--deep`: every frame header read,
-  so `frames` and the length are exact and `bitrate` is the true average;
-  `skipped` gives the bytes skipped over between broken frames, and
+- `counted`: an MP3 without one, or whose audio runs past it, with
+  `--deep`: every frame header read, so `frames` and the length are exact
+  and `bitrate` is the true average; `skipped` gives the bytes skipped
+  over between broken frames, and
   `trailing` or `truncated` those after the last whole frame, as junk or
   as a frame cut short
 - `moov`: an MP4 file's sound track, with `bits` for ALAC
@@ -89,9 +90,13 @@ numbers come from:
 
 What a file doesn't say is left out. When an MP3's audio runs well past what
 its info frame counts, as when two files were joined, the length is
-estimated from the size, `info_frame` holds what the frame counts, and
-`--check --notes` mentions it. With `--deep`, tags in the middle split the
-audio: `streams` lists each part, and the length is their sum.
+estimated from the size at the info frame's average bit rate, or with
+`--deep` counted frame by frame. `info_frame` holds what the frame counts
+(`frames`, `bytes`, and `duration_ms`, the length they make) and
+`bytes_past`, the audio after them; the full view gives that length too,
+and `--check --notes` says how far past it the audio runs. With `--deep`,
+tags in the middle split the audio: `streams` lists each part, and the
+length is their sum.
 
 ## What it reads
 

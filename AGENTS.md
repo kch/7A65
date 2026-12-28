@@ -130,9 +130,12 @@ unsigned arithmetic uses `Bytes.sat_sub` where it could go below zero.
   FLAC stream. An MPEG stream's `MpegLength` says how its length is known:
   `Counted` by its info frame, `Sized` from its bytes with no info frame,
   `Walked` by reading every frame header when there is none and the host
-  sent all of the audio (`Reach` `Whole`, with `--deep`), or `PastInfo`
-  when the audio runs clearly past what the info frame counts; the JSON's
-  `how` follows from it (`xing`, `estimate`, `counted`). `Duration` is
+  sent all of the audio (`Reach` `Whole`, with `--deep`), `PastInfo`
+  when the audio runs clearly past what the info frame counts, or
+  `WalkedPastInfo`, such a stream walked from the frame after its info
+  frame. Both past-info variants keep the info frame's `InfoCount` apart
+  from the audio's own length, so the JSON gives both; its `how` follows
+  from the variant (`xing`, `estimate`, `counted`). `Duration` is
   opaque, a length in units of a scale that is never 0.
 
 ## Region finding (Go)
