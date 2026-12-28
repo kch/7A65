@@ -15,19 +15,20 @@ import (
 	"strings"
 )
 
-const usage = `usage: tags [--json | --color | --check] [--brief [--cover]] [--deep] [-j N] [FILE...]
+const usage = `usage: tags [--json | --text | --color | --check] [--brief [--cover]] [--deep] [-j N] [FILE...]
 
 Shows the tags in music files: title, artist, album, track, genre, cover
 and the rest, as you'd see them in iTunes, plus everything else the file
 holds. It only reads the files, never changes them.
 
 On a terminal it prints colored text; piped, it prints JSON, one line per
-file.
+file. NO_COLOR set to anything turns the color off.
 
   --brief   just the main fields, the way iTunes shows them
   --cover   with --brief, the cover art beside the fields
   --json    JSON even on a terminal
-  --color   colored text even when piped
+  --text    plain text, no color, even when piped
+  --color   colored text even when piped or with NO_COLOR
   -j N      read N files at once (default 8)
   --deep    also read the whole file for tags in the middle (joined files)
   --check   print nothing for good files, "FILE: problems" for the rest
@@ -64,6 +65,9 @@ func run(args []string, stdout, stderr io.Writer, terminal bool) int {
 // 70 when the parser misbehaved, 64 for bad usage; the most serious wins. With no FILE
 // arguments it reads paths from stdin, when stdin is given.
 func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, terminal bool) int {
+	// NO_COLOR (no-color.org) turns color off when set to anything; --color
+	// turns it back on.
+	color := os.Getenv("NO_COLOR") == ""
 	text := terminal
 	brief, cover, nul, deep, check := false, false, false, false, false
 	jobs := 8
@@ -72,12 +76,14 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, terminal 
 		a := args[i]
 		switch a {
 		case "-h", "--help":
-			fmt.Fprint(stdout, help(usage, terminal))
+			fmt.Fprint(stdout, help(usage, terminal && color))
 			return 0
 		case "--json":
 			text = false
 		case "--color":
-			text = true
+			text, color = true, true
+		case "--text":
+			text, color = true, false
 		case "--brief":
 			brief = true
 		case "--cover":
@@ -127,8 +133,14 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, terminal 
 	enc.SetEscapeHTML(false)
 	mode := coverNone
 	if cover && brief && text && terminal {
-		if mode = coverModeFor(os.Getenv); mode == coverNone {
+		// Half blocks draw the picture in colored text, which no color rules out;
+		// kitty and iTerm pictures are images, not colored text.
+		switch mode = coverModeFor(os.Getenv); {
+		case mode == coverNone:
 			fmt.Fprintln(stderr, "tags: this terminal can't show pictures; --cover ignored")
+		case mode == coverBlocks && !color:
+			mode = coverNone
+			fmt.Fprintln(stderr, "tags: this terminal shows pictures only in color; --cover ignored")
 		}
 	}
 	withCover := mode != coverNone
@@ -149,9 +161,9 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, terminal 
 				fmt.Fprintln(stdout)
 			}
 			if brief {
-				renderBrief(stdout, r, true, mode, terminal)
+				renderBrief(stdout, r, color, mode, terminal)
 			} else {
-				render(stdout, r, true)
+				render(stdout, r, color)
 			}
 		} else if err := enc.Encode(r); err != nil {
 			fmt.Fprintf(stderr, "tags: %v\n", err)

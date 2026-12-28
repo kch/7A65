@@ -22,7 +22,11 @@ Give it a whole library through a pipe:
     fd -0 -e mp3 . ~/Music | tags > library.jsonl
 
 On a terminal it prints readable, colored text. Piped somewhere else, it
-prints JSON, one line per file, ready for `jq` or a database import.
+prints JSON, one line per file, ready for `jq` or a database import. For the
+readable view without color, in a pipe or a file, use `--text`:
+
+    tags --text --brief song.mp3 | less
+    NO_COLOR=1 tags song.mp3       # the usual way to turn color off
 
 ## The views
 
@@ -89,7 +93,8 @@ When several things go wrong, the most serious one wins.
     --cover     with --brief, the cover beside them
     --check     quiet for good files, one line for the rest
     --json      JSON even on a terminal
-    --color     colored text even when piped
+    --text      readable text with no color, even when piped
+    --color     colored text even when piped or with NO_COLOR set
     --deep      also search the whole file for tags in the middle
     -j N        read N files at once (default 8)
     -0          the file list on stdin is NUL-separated (also detected)

@@ -656,3 +656,46 @@ func TestSparseSkipsPictureData(t *testing.T) {
 		}
 	}
 }
+
+// --text gives the human view without color anywhere, NO_COLOR takes color
+// off a terminal's view, and --color puts it back.
+func TestColorChoice(t *testing.T) {
+	path := writeFile(t, "c.mp3", v23Tag(frame23("TIT2", text("Plain"))), []byte{0xFF, 0xFB, 0x90, 0})
+	run := func(terminal bool, args ...string) string {
+		var out, errs bytes.Buffer
+		if code := runWith(append(args, path), nil, &out, &errs, terminal); code != 0 {
+			t.Fatalf("%v: exit %d: %s", args, code, errs.String())
+		}
+		return out.String()
+	}
+	colored := func(s string) bool { return strings.Contains(s, "\x1b[") }
+	cases := []struct {
+		name     string
+		noColor  string
+		terminal bool
+		args     []string
+		text     bool
+		color    bool
+	}{
+		{"--text piped", "", false, []string{"--text"}, true, false},
+		{"--text --brief piped", "", false, []string{"--text", "--brief"}, true, false},
+		{"--text on a terminal", "", true, []string{"--text"}, true, false},
+		{"terminal", "", true, nil, true, true},
+		{"terminal with NO_COLOR", "1", true, nil, true, false},
+		{"--color with NO_COLOR", "1", false, []string{"--color"}, true, true},
+		{"piped", "", false, nil, false, false},
+	}
+	for _, c := range cases {
+		t.Setenv("NO_COLOR", c.noColor)
+		out := run(c.terminal, c.args...)
+		if isText := !strings.HasPrefix(out, "{"); isText != c.text {
+			t.Errorf("%s: text %v, want %v", c.name, isText, c.text)
+		}
+		if colored(out) != c.color {
+			t.Errorf("%s: color %v, want %v:\n%s", c.name, colored(out), c.color, out)
+		}
+		if c.text && !strings.Contains(out, "Plain") {
+			t.Errorf("%s: title missing:\n%s", c.name, out)
+		}
+	}
+}
