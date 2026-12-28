@@ -6,6 +6,82 @@ Bytes :: [].{
 	byte : List(U8), U64 -> U8
 	byte = |b, i| b.get(i) ?? 0
 
+	# Byte classes
+
+	## An ASCII digit.
+	is_digit : U8 -> Bool
+	is_digit = |x| x >= '0' and x <= '9'
+
+	## An ASCII capital letter.
+	is_upper : U8 -> Bool
+	is_upper = |x| x >= 'A' and x <= 'Z'
+
+	## The ASCII delete character, the one control code above the printable ones.
+	delete : U8
+	delete = 0x7F
+
+	## Printable ASCII, space included.
+	is_printable : U8 -> Bool
+	is_printable = |x| x >= ' ' and x < Bytes.delete
+
+	## An ASCII control code.
+	is_control : U8 -> Bool
+	is_control = |x| x < ' ' or x == Bytes.delete
+
+	## A byte's top bit, set on every byte that isn't ASCII.
+	high_bit : U8
+	high_bit = 0x80
+
+	is_ascii : U8 -> Bool
+	is_ascii = |x| x < Bytes.high_bit
+
+	## The fixed top bits of each kind of UTF-8 byte (RFC 3629 section 3): a
+	## continuation byte, and the lead byte of a 2, 3 or 4 byte character.
+	continuation_mark : U8
+	continuation_mark = 0x80
+
+	lead2_mark : U8
+	lead2_mark = 0xC0
+
+	lead3_mark : U8
+	lead3_mark = 0xE0
+
+	lead4_mark : U8
+	lead4_mark = 0xF0
+
+	## A UTF-8 continuation byte.
+	is_continuation : U8 -> Bool
+	is_continuation = |x| x >= Bytes.continuation_mark and x < Bytes.lead2_mark
+
+	## How many bytes the character led by `x` takes, or 0 when `x` leads none
+	## of more than one byte. 0xF8 and up count as leading three.
+	utf8_len : U8 -> U64
+	utf8_len = |x| match x {
+		_ if x >= Bytes.lead4_mark and x < 0xF8 => 4
+		_ if x >= Bytes.lead3_mark => 3
+		_ if x >= Bytes.lead2_mark => 2
+		_ => 0
+	}
+
+	## The C1 range, 0x80 to 0x9F: control codes in Latin-1, printable
+	## characters in Windows-1252.
+	c1_first : U8
+	c1_first = 0x80
+
+	is_c1 : U8 -> Bool
+	is_c1 = |x| x >= Bytes.c1_first and x <= 0x9F
+
+	## The first byte of an MPEG audio frame's sync word.
+	sync_byte : U8
+	sync_byte = 0xFF
+
+	## An MPEG frame sync (ISO 11172-3): 11 set bits, so 0xFF and then a byte
+	## with its top three set.
+	is_frame_sync : U8, U8 -> Bool
+	is_frame_sync = |first, second| first == Bytes.sync_byte and second >= 0xE0
+
+	# Numbers
+
 	## A 16-bit big-endian number at `i`.
 	be16 : List(U8), U64 -> U64
 	be16 = |b, i| Bytes.byte(b, i).to_u64() * 256 + Bytes.byte(b, i + 1).to_u64()
@@ -45,10 +121,10 @@ Bytes :: [].{
 	## `out` with one Latin-1 byte appended as UTF-8: one byte below 0x80, two above.
 	append_latin1 : List(U8), U8 -> List(U8)
 	append_latin1 = |out, x|
-		if (x < 0x80)
+		if (Bytes.is_ascii(x))
 			out.append(x)
 		else
-			out.append(U8.bitwise_or(0xC0, U8.shr_zf_wrap(x, 6))).append(U8.bitwise_or(0x80, U8.bitwise_and(x, 0x3F)))
+			out.append(U8.bitwise_or(Bytes.lead2_mark, U8.shr_zf_wrap(x, 6))).append(U8.bitwise_or(Bytes.continuation_mark, U8.bitwise_and(x, 0x3F)))
 
 	## Windows-1252 bytes as text: Latin-1, except 0x80 to 0x9F, which hold
 	## curly quotes, dashes, the euro sign and so on. The five codes the table
@@ -56,15 +132,18 @@ Bytes :: [].{
 	windows1252 : List(U8) -> Str
 	windows1252 = |b| {
 		table = [0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8D, 0x017D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178]
-		Str.from_utf8_lossy(b.join_map(|x| Bytes.utf8_of(if (x >= 0x80 and x <= 0x9F) table.get((x - 0x80).to_u64()) ?? x.to_u32() else x.to_u32())))
+		Str.from_utf8_lossy(b.join_map(|x| Bytes.utf8_of(if (Bytes.is_c1(x)) table.get((x - Bytes.c1_first).to_u64()) ?? x.to_u32() else x.to_u32())))
 	}
 
 	## The UTF-8 bytes of one code point below 0x10000.
 	utf8_of : U32 -> List(U8)
 	utf8_of = |cp| {
 		if cp < 0x80 return [cp.to_u8_wrap()]
-		if cp < 0x800 return [(0xC0 + cp // 64).to_u8_wrap(), (0x80 + cp % 64).to_u8_wrap()]
-		[(0xE0 + cp // 4096).to_u8_wrap(), (0x80 + (cp // 64) % 64).to_u8_wrap(), (0x80 + cp % 64).to_u8_wrap()]
+		lead2 = Bytes.lead2_mark.to_u32()
+		lead3 = Bytes.lead3_mark.to_u32()
+		more = Bytes.continuation_mark.to_u32()
+		if cp < 0x800 return [(lead2 + cp // 64).to_u8_wrap(), (more + cp % 64).to_u8_wrap()]
+		[(lead3 + cp // 4096).to_u8_wrap(), (more + (cp // 64) % 64).to_u8_wrap(), (more + cp % 64).to_u8_wrap()]
 	}
 
 	## The Latin-1 bytes of a text whose every character is below 0x100,
@@ -75,9 +154,9 @@ Bytes :: [].{
 			.fold_try(
 				{ out: [], lead: Missing },
 				|state, x| match (state.lead, x) {
-					(Missing, _) if x < 0x80 => Ok({ ..state, out: state.out.append(x) })
+					(Missing, _) if Bytes.is_ascii(x) => Ok({ ..state, out: state.out.append(x) })
 					(Missing, 0xC2) | (Missing, 0xC3) => Ok({ ..state, lead: Known(x) })
-					(Known(lead), _) if x >= 0x80 and x < 0xC0 => Ok({ out: state.out.append((lead - 0xC0) * 64 + (x - 0x80)), lead: Missing })
+					(Known(lead), _) if Bytes.is_continuation(x) => Ok({ out: state.out.append((lead - Bytes.lead2_mark) * 64 + (x - Bytes.continuation_mark)), lead: Missing })
 					_ => Err(NotLatin1)
 				},
 			)
@@ -90,9 +169,9 @@ Bytes :: [].{
 	undo_double_utf8 : Str -> Try(Str, [NotDouble])
 	undo_double_utf8 = |s| {
 		b = s.to_utf8()
-		if !b.any(|x| x >= 0x80) return Err(NotDouble)
+		if b.all(Bytes.is_ascii) return Err(NotDouble)
 		bytes = Bytes.latin1_bytes(s) ? |_| NotDouble
-		if !bytes.any(|x| x >= 0x80) return Err(NotDouble)
+		if bytes.all(Bytes.is_ascii) return Err(NotDouble)
 		Str.from_utf8(bytes).map_err(|_| NotDouble)
 	}
 
@@ -193,11 +272,15 @@ Bytes :: [].{
 		Err(_) => { text: Str.from_utf8_lossy(b), ok: False }
 	}
 
-	## The first 16 bytes in hex, with "..." when there are more.
+	## The most bytes `hex` shows.
+	hex_shown : U64
+	hex_shown = 16
+
+	## The first `hex_shown` bytes in hex, with "..." when there are more.
 	hex : List(U8) -> Str
 	hex = |d| {
-		out = Str.join_with(d.take_first(16).map(Bytes.hex_byte), " ")
-		if (d.len() > 16) "${out} ..." else out
+		out = Str.join_with(d.take_first(Bytes.hex_shown).map(Bytes.hex_byte), " ")
+		if (d.len() > Bytes.hex_shown) "${out} ..." else out
 	}
 
 	## Every byte as two lowercase hex digits, with nothing between them.
@@ -208,7 +291,7 @@ Bytes :: [].{
 	hex_byte : U8 -> Str
 	hex_byte = |x| {
 		digits = "0123456789abcdef".to_utf8()
-		Str.from_utf8_lossy([digits.get((x // 16).to_u64()) ?? 0x30, digits.get((x % 16).to_u64()) ?? 0x30])
+		Str.from_utf8_lossy([digits.get((x // 16).to_u64()) ?? '0', digits.get((x % 16).to_u64()) ?? '0'])
 	}
 }
 

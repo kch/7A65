@@ -96,7 +96,7 @@ Ape :: [].{
 		utf8 = too_big or Str.from_utf8(data).is_ok()
 		flags = Model.texts_if([(number != 1000 and Ape.flag(item_flags, 0), "read-only")])
 		notes = Model.texts_if([
-			(key_len == 0 or !key_bytes.all(|x| x >= 0x20 and x < 0x7F), "item key is not printable ASCII"),
+			(key_len == 0 or !key_bytes.all(Bytes.is_printable), "item key is not printable ASCII"),
 			(size > room, "item says ${size.to_str()} bytes, ${room.to_str()} left in tag"),
 			((kind == 0 or kind == 2) and !utf8 and number != 1000, "not valid UTF-8, read as Latin-1"),
 			(kind == 3, "reserved item type, shown as binary"),
@@ -182,7 +182,7 @@ Ape :: [].{
 
 	## Keys compare without regard to ASCII case.
 	lower : List(U8) -> Str
-	lower = |b| Bytes.latin1(b.map(|x| if (x >= 0x41 and x <= 0x5A) x + 32 else x))
+	lower = |b| Bytes.latin1(b.map(|x| if (Bytes.is_upper(x)) x + ('a' - 'A') else x))
 
 	## A "Cover Art (...)" item: the file name, a NUL, then the image. The
 	## key names the picture type; the image's first bytes name its format.

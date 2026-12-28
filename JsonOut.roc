@@ -19,7 +19,7 @@ JsonOut :: [].{
 		0x0A => out.append(0x5C).append(0x6E)
 		0x0D => out.append(0x5C).append(0x72)
 		0x09 => out.append(0x5C).append(0x74)
-		_ if b < 0x20 or b == 0x7F => out.concat("\\u00".to_utf8()).concat(Bytes.hex_byte(b).to_utf8())
+		_ if Bytes.is_control(b) => out.concat("\\u00".to_utf8()).concat(Bytes.hex_byte(b).to_utf8())
 		_ => out.append(b)
 	}
 

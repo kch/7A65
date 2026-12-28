@@ -1,3 +1,5 @@
+import Bytes
+
 ## The tag model every reader shares: what one tag region holds, as raw
 ## frames and as a clean record. These are plain aliases, so a tag built in
 ## one module matches by its bare tags in another.
@@ -249,7 +251,7 @@ Model :: [].{
 			parts = day_part.split_on('-')
 			# No part of a date has more than four digits, which keeps digits_value
 			# within a U64.
-			if parts.any(|p| p.is_empty() or p.len() > 4 or !p.all(Date.is_digit)) return Err(InvalidDate)
+			if parts.any(|p| p.is_empty() or p.len() > 4 or !p.all(Bytes.is_digit)) return Err(InvalidDate)
 			lens = parts.map(List.len)
 			v = parts.map(Date.digits_value)
 			y = v.get(0) ?? 0
@@ -276,7 +278,7 @@ Model :: [].{
 		with_time : U64, U64, U64, List(U8) -> Try(Date, [InvalidDate])
 		with_time = |y, m, d, t| {
 			fields = t.split_on(':')
-			if fields.any(|f| f.len() != 2 or !f.all(Date.is_digit)) return Err(InvalidDate)
+			if fields.any(|f| f.len() != 2 or !f.all(Bytes.is_digit)) return Err(InvalidDate)
 			n = fields.map(Date.digits_value)
 			h = n.get(0) ?? 99
 			mi = n.get(1) ?? 99
@@ -287,9 +289,6 @@ Model :: [].{
 				_ => Err(InvalidDate)
 			}
 		}
-
-		is_digit : U8 -> Bool
-		is_digit = |x| x >= '0' and x <= '9'
 
 		## A run of ASCII digits as a number; four digits at most reach here.
 		digits_value : List(U8) -> U64
@@ -338,7 +337,7 @@ Model :: [].{
 		parse = |raw| {
 			s = raw.trim().to_utf8()
 			match s {
-				[.. as digits, last] if !digits.is_empty() and digits.all(MusicalKey.is_digit) => {
+				[.. as digits, last] if !digits.is_empty() and digits.all(Bytes.is_digit) => {
 					n = Model.decimal(digits) ? |_| NotAKey
 					if n < 1 or n > 12 return Err(NotAKey)
 					match last {
@@ -377,9 +376,6 @@ Model :: [].{
 				_ => Err(NotAKey)
 			}
 		}
-
-		is_digit : U8 -> Bool
-		is_digit = |x| x >= '0' and x <= '9'
 
 		## The key on `tonic`, a pitch class from 0 (C) to 11 (B), in the mode given.
 		from_pitch : U8, Bool -> Try(MusicalKey, [NotAKey])
@@ -572,7 +568,7 @@ Model :: [].{
 	## empty, or is too large for a U64.
 	decimal : List(U8) -> Try(U64, [NotDecimal])
 	decimal = |b| {
-		if b.is_empty() or !b.all(|x| x >= '0' and x <= '9') return Err(NotDecimal)
+		if b.is_empty() or !b.all(Bytes.is_digit) return Err(NotDecimal)
 		U64.from_str(Str.from_utf8_lossy(b)).map_err(|_| NotDecimal)
 	}
 
@@ -602,7 +598,7 @@ Model :: [].{
 	part : Str -> Try(Opt(U64), [NotDigits])
 	part = |s| {
 		if s == "" return Ok(Missing)
-		if !s.to_utf8().all(|x| x >= '0' and x <= '9') return Err(NotDigits)
+		if !s.to_utf8().all(Bytes.is_digit) return Err(NotDigits)
 		match U64.from_str(s) {
 			Ok(0) => Ok(Missing)
 			Ok(n) => Ok(Known(n))
@@ -696,7 +692,7 @@ Model :: [].{
 			Ok({ before, after }) => (before, after)
 			Err(_) => (s, "")
 		}
-		digits = |p| p.to_utf8().all(|x| x >= '0' and x <= '9')
+		digits = |p| p.to_utf8().all(Bytes.is_digit)
 		if whole == "" or !digits(whole) or !digits(frac) or frac.count_utf8_bytes() > 2 or whole.count_utf8_bytes() > 6 return Err(NotANumber)
 		w = U64.from_str(whole) ?? 0
 		f = U64.from_str(Str.concat(frac, Str.repeat("0", 2 - frac.count_utf8_bytes()))) ?? 0

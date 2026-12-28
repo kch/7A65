@@ -334,7 +334,7 @@ Flac :: [].{
 
 	## Printable ASCII as text, else nothing: an APPLICATION block's ID.
 	peek = |d|
-		if (d.all(|x| x >= 0x20 and x < 0x7F)) Str.from_utf8_lossy(d) else ""
+		if (d.all(Bytes.is_printable)) Str.from_utf8_lossy(d) else ""
 
 	# Fixtures for the tests, from synthetic text.
 

@@ -233,7 +233,7 @@ Mp4 :: [].{
 	integer : List(U8), Bool -> Value
 	integer = |d, signed| {
 		v = d.fold(0, |acc, x| U64.shl_wrap(acc, 8) + x.to_u64())
-		top = Bytes.byte(d, 0) >= 0x80
+		top = Bytes.byte(d, 0) >= Bytes.high_bit
 		match (signed and top, d.len()) {
 			(False, _) => Num({ neg: False, mag: v })
 			(_, 8) => Num({ neg: True, mag: (18446744073709551615 - v) + 1 })

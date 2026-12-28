@@ -169,7 +169,7 @@ Id3 :: [].{
 		id_bytes = body.sublist({ start: pos, len: Id3.frame_id_len(major) })
 		if Bytes.byte(body, pos) == 0 return End([])
 		# MPEG frame sync: the audio starts here, inside the tag's declared size.
-		if Bytes.byte(body, pos) == 0xFF and Bytes.byte(body, pos + 1) >= 0xE0 return End(["audio starts at byte ${pos.to_str()}, inside the tag's declared size"])
+		if Bytes.is_frame_sync(Bytes.byte(body, pos), Bytes.byte(body, pos + 1)) return End(["audio starts at byte ${pos.to_str()}, inside the tag's declared size"])
 		odd_id = !Id3.valid_id(id_bytes)
 		if odd_id and !Id3.lands_on_frame(body, pos, major) return End(["unreadable frame ID at byte ${pos.to_str()}, rest of tag skipped"])
 		size = Id3.frame_size(body, pos, major)
@@ -218,7 +218,7 @@ Id3 :: [].{
 	v24_frame_size = |body, pos| {
 		safe = Id3.syncsafe(body, pos + 4)
 		plain = Bytes.be32(body, pos + 4)
-		top_bit = [4, 5, 6, 7].any(|k| Bytes.byte(body, pos + k) >= 0x80)
+		top_bit = [4, 5, 6, 7].any(|k| Bytes.byte(body, pos + k) >= Bytes.high_bit)
 		match (safe == plain, top_bit) {
 			(True, _) => safe
 			(_, True) => plain
@@ -400,10 +400,10 @@ Id3 :: [].{
 		declared = Id3.decode(b, enc)
 		repaired = |text, how| { text, repair: Known({ stored: declared, bytes: b, how }) }
 		first = match enc {
-			0 if b.any(|x| x >= 0x80) =>
+			0 if !b.all(Bytes.is_ascii) =>
 				match Str.from_utf8(b) {
 					Ok(text) => repaired(text, Utf8AsLatin1)
-					Err(_) if b.any(|x| x >= 0x80 and x <= 0x9F) => repaired(Bytes.windows1252(b), Windows1252AsLatin1)
+					Err(_) if b.any(Bytes.is_c1) => repaired(Bytes.windows1252(b), Windows1252AsLatin1)
 					Err(_) => Model.plain(declared)
 				}
 			1 if b.len() >= 2 and !Id3.has_bom(b) => repaired(declared, Utf16WithoutBom)
@@ -430,7 +430,7 @@ Id3 :: [].{
 
 	## True when `b` has no 0xFF followed by 0xE0 or more, as unsynchronized data must.
 	looks_unsynchronized : List(U8) -> Bool
-	looks_unsynchronized = |b| !List.map2(b, b.drop_first(1), |prev, x| prev == 0xFF and x >= 0xE0).contains(True)
+	looks_unsynchronized = |b| !List.map2(b, b.drop_first(1), |prev, x| Bytes.is_frame_sync(prev, x)).contains(True)
 
 	## The body of one frame, by what the frame ID says it holds, for a frame
 	## of text values the encoding its first byte declares, and warnings about
@@ -718,13 +718,8 @@ Id3 :: [].{
 		# the rest already holds UTF-8 beyond ASCII.
 		cut = |k| {
 			tail = b.take_last(k)
-			needed = match tail.first() ?? 0 {
-				x if x >= 0xF0 and x < 0xF8 => 4
-				x if x >= 0xE0 => 3
-				x if x >= 0xC0 => 2
-				_ => 0
-			}
-			k < needed and tail.drop_first(1).all(|x| x >= 0x80 and x < 0xC0) and b.drop_last(k).any(|x| x >= 0x80)
+			needed = Bytes.utf8_len(tail.first() ?? 0)
+			k < needed and tail.drop_first(1).all(Bytes.is_continuation) and !b.drop_last(k).all(Bytes.is_ascii)
 		}
 		match [1, 2, 3].find_first(|k| k <= b.len() and cut(k)) {
 			Ok(k) if Str.from_utf8(b.drop_last(k)).is_ok() => b.drop_last(k)
@@ -896,7 +891,7 @@ Id3 :: [].{
 	digits : Str, U64 -> Bool
 	digits = |s, n| {
 		b = s.to_utf8()
-		b.len() == n and b.all(|x| x >= 0x30 and x <= 0x39)
+		b.len() == n and b.all(Bytes.is_digit)
 	}
 
 	## Genre names from TCON. "(13)" and "13" are ID3v1 genre numbers, "(RX)"
@@ -1050,13 +1045,17 @@ Id3 :: [].{
 		}
 	}
 
-	## Printable ASCII as text, anything else as the first 16 bytes in hex.
+	## The most bytes `peek` shows as text.
+	peek_chars : U64
+	peek_chars = 32
+
+	## Printable ASCII as text, anything else in hex.
 	peek : List(U8) -> Str
 	peek = |d| {
-		head = d.take_first(32)
-		if !d.is_empty() and head.all(|x| x >= 0x20 and x < 0x7F) {
+		head = d.take_first(Id3.peek_chars)
+		if !d.is_empty() and head.all(Bytes.is_printable) {
 			text = Str.from_utf8_lossy(head)
-			if (d.len() > 32) "${text}..." else text
+			if (d.len() > Id3.peek_chars) "${text}..." else text
 		} else {
 			Bytes.hex(d)
 		}
@@ -1095,7 +1094,7 @@ Id3 :: [].{
 
 	## True when resync drops the byte at `i`: a 0x00 right after a 0xFF.
 	dropped : List(U8), U64 -> Bool
-	dropped = |b, i| i > 0 and Bytes.byte(b, i) == 0 and Bytes.byte(b, i - 1) == 0xFF
+	dropped = |b, i| i > 0 and Bytes.byte(b, i) == 0 and Bytes.byte(b, i - 1) == Bytes.sync_byte
 
 	## Undoes unsynchronization: every 0xFF 0x00 pair loses its 0x00.
 	resync : List(U8) -> List(U8)
@@ -1107,7 +1106,7 @@ Id3 :: [].{
 
 	## Frame IDs are capital letters and digits.
 	valid_id : List(U8) -> Bool
-	valid_id = |id| !id.is_empty() and id.all(|x| (x >= 0x41 and x <= 0x5A) or (x >= 0x30 and x <= 0x39))
+	valid_id = |id| !id.is_empty() and id.all(|x| Bytes.is_upper(x) or Bytes.is_digit(x))
 
 	flag_set : U8, U8 -> Bool
 	flag_set = |flags, bit| U8.bitwise_and(flags, bit) != 0
