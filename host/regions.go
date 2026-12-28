@@ -612,27 +612,35 @@ const maxMidTags = 64
 
 // midTags reads the whole file for ID3v2 tags outside the regions already
 // found. A header counts only when its size fits the file and a valid frame
-// ID follows it, which random audio bytes rarely give.
+// ID follows it, which random audio bytes rarely give. A tag found is
+// skipped whole, so a header inside it is never read as a tag of its own,
+// and one that would overlap a region already found is not taken: no two
+// regions overlap.
 func midTags(f io.ReaderAt, size int64, found []region) ([]region, error) {
-	inside := func(off int64) bool {
-		return slices.ContainsFunc(found, func(r region) bool { return off >= r.Offset && off < r.Offset+int64(len(r.Bytes)) })
+	overlaps := func(off, n int64) bool {
+		return slices.ContainsFunc(found, func(r region) bool { return off < r.Offset+int64(len(r.Bytes)) && r.Offset < off+n })
 	}
 	const chunk = 1 << 20
 	var out []region
 	buf := make([]byte, chunk+20)
+	// next is where the scan goes on: past the last tag found.
+	var next int64
 	for base := int64(0); base < size && len(out) < maxMidTags; base += chunk {
+		if next >= base+chunk {
+			continue
+		}
 		n, err := f.ReadAt(buf[:min(int64(len(buf)), size-base)], base)
 		if err != nil && err != io.EOF {
 			return nil, err
 		}
 		b := buf[:n]
-		for i := 0; i+20 <= len(b) && i < chunk && len(out) < maxMidTags; i++ {
+		for i := int(max(next-base, 0)); i+20 <= len(b) && i < chunk && len(out) < maxMidTags; i++ {
 			if b[i] != 'I' || b[i+1] != 'D' || b[i+2] != '3' {
 				continue
 			}
 			off := base + int64(i)
 			length, ok := tagHeader(b[i:])
-			if !ok || off+length > size || inside(off) || !frameIDAt(b[i+10:], b[i+3]) {
+			if !ok || off+length > size || overlaps(off, length) || !frameIDAt(b[i+10:], b[i+3]) {
 				continue
 			}
 			tag := make([]byte, length)
@@ -640,7 +648,8 @@ func midTags(f io.ReaderAt, size int64, found []region) ([]region, error) {
 				return nil, err
 			}
 			out = append(out, region{off, tag})
-			i += int(min(length, int64(chunk))) - 1
+			next = off + length
+			i = int(next-base) - 1
 		}
 	}
 	return out, nil

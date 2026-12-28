@@ -107,3 +107,34 @@ func TestAppendedTagInShortFile(t *testing.T) {
 		t.Errorf("notes %q", r.Notes)
 	}
 }
+
+// A deep read skips each tag it finds whole, past the 1 MB chunks it reads
+// in, so headers nested inside a tag aren't read as tags of their own, and it
+// takes no tag that would overlap a region already found.
+func TestMidTagsDontOverlap(t *testing.T) {
+	const mb = 1 << 20
+	file := bytes.Repeat([]byte{0xFF, 0xFB, 0x90, 0x55}, 3*mb/4)
+	header := func(off, length int) {
+		copy(file[off:], append(append([]byte("ID3\x03\x00\x00"), ss(length-10)...), "TIT2\x00\x00\x00\x01\x00\x00\x00"...))
+	}
+	outer := mb + 5
+	header(outer, len(file)-outer-1000)
+	for _, inner := range []int{mb + 500, 2*mb + 5} {
+		header(inner, 1000)
+	}
+	// A region found before, which a tag starting just ahead of it would run
+	// into.
+	end := region{int64(len(file) - 600), file[len(file)-600:]}
+	header(len(file)-800, 400)
+	got, err := midTags(bytes.NewReader(file), int64(len(file)), []region{end})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Offset != int64(outer) {
+		var offs []int64
+		for _, r := range got {
+			offs = append(offs, r.Offset)
+		}
+		t.Errorf("tags at %v, want one at %d", offs, outer)
+	}
+}
