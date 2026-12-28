@@ -92,7 +92,8 @@ Ape :: [].{
 		data = d.sublist({ start: data_start, len: U64.min(size, room) })
 		# APEv1 has no item types: every item is text.
 		kind = if (number == 1000) 0 else (item_flags // 2) % 4
-		utf8 = Str.from_utf8(data).is_ok()
+		too_big = (kind == 0 or kind == 2) and data.len() > Model.max_text
+		utf8 = too_big or Str.from_utf8(data).is_ok()
 		flags = Model.texts_if([(number != 1000 and Ape.flag(item_flags, 0), "read-only")])
 		notes = Model.texts_if([
 			(key_len == 0 or !key_bytes.all(|x| x >= 0x20 and x < 0x7F), "item key is not printable ASCII"),
@@ -102,15 +103,17 @@ Ape :: [].{
 		])
 		frame = |more_flags, body| { id: Bytes.latin1(key_bytes), offset: base + data_start, size, flags: flags.concat(more_flags), warnings: notes, encoding: Missing, body }
 		next = data_start + size
-		match kind {
-			0 => {
+		# APE text is UTF-8.
+		match (kind, too_big) {
+			(0, True) => Read({ frame: { ..frame([], TooBig({ size: data.len(), unsync: NotUnsynchronized })), encoding: Known(Utf8) }, keyed: [{ key, text: TooBig(data.len()) }] }, next)
+			(0, False) => {
 				values = Ape.split_values(data)
-				# APE text is UTF-8.
-				Read({ frame: { ..frame([], Text(values.map(Model.plain))), encoding: Known(Utf8) }, keyed: [{ key, values }] }, next)
+				Read({ frame: { ..frame([], Text(values.map(Model.plain))), encoding: Known(Utf8) }, keyed: [{ key, text: Values(values) }] }, next)
 			}
-			2 => Read({ frame: frame(["external"], Url(Ape.text(data))), keyed: [] }, next)
-			_ if key.starts_with("cover art") => Read({ frame: frame(["binary"], Ape.cover(key, data)), keyed: [{ key, values: [] }] }, next)
-			_ => Read({ frame: frame(["binary"], Unknown({ preview: Bytes.hex(data) })), keyed: [{ key, values: [] }] }, next)
+			(2, True) => Read({ frame: frame(["external"], TooBig({ size: data.len(), unsync: NotUnsynchronized })), keyed: [] }, next)
+			(2, False) => Read({ frame: frame(["external"], Url(Ape.text(data))), keyed: [] }, next)
+			_ if key.starts_with("cover art") => Read({ frame: frame(["binary"], Ape.cover(key, data)), keyed: [{ key, text: Values([]) }] }, next)
+			_ => Read({ frame: frame(["binary"], Unknown({ preview: Bytes.hex(data) })), keyed: [{ key, text: Values([]) }] }, next)
 		}
 	}
 
@@ -119,7 +122,7 @@ Ape :: [].{
 		track = Model.position(first(["track"]))
 		disc = Model.position(first(["disc", "discnumber"]))
 		date = Model.date_from(first(["year", "date"]))
-		genres = items.keep_if(|item| item.key == "genre").join_map(|item| item.values.map(Str.trim)).keep_if(|v| v != "")
+		genres = items.keep_if(|item| item.key == "genre").join_map(|item| Ape.values_of(item).map(Str.trim)).keep_if(|v| v != "")
 		{
 			..Model.empty_clean,
 			title: first(["title"]),
@@ -141,9 +144,26 @@ Ape :: [].{
 		}
 	}
 
-	## The values of the first item among `keys` that has text, joined.
+	## The values of the first item among `keys` that has text, joined, or
+	## the size of that item when it is too big to read.
+	first_value : List(Keyed), List(Str) -> Model.Source
 	first_value = |items, keys|
-		Model.opt(items.keep_if(|item| keys.contains(item.key)).map(|item| Model.joined(item.values)).find_first(|v| v != ""))
+		items
+			.keep_if(|item| keys.contains(item.key))
+			.map(
+				|item| match item.text {
+					Values(values) => Known(Model.joined(values))
+					TooBig(size) => TooBig(size)
+				},
+			)
+			.find_first(|v| v != Known("")) ?? Missing
+
+	## An item's text values; none for one too big to read.
+	values_of : Keyed -> List(Str)
+	values_of = |item| match item.text {
+		Values(values) => values
+		TooBig(_) => []
+	}
 
 	## NUL-separated values, with the empty one after a final NUL dropped.
 	split_values : List(U8) -> List(Str)
@@ -191,6 +211,10 @@ Ape :: [].{
 	flag : U64, U8 -> Bool
 	flag = |word, bit| U64.bitwise_and(U64.shr_zf_wrap(word, bit), 1) == 1
 }
+
+## An item's key in lowercase, for the clean record, with its text values,
+## or its size when it is too big to read.
+Keyed : { key : Str, text : [Values(List(Str)), TooBig(U64)] }
 
 # Tests. Fixtures are built here from synthetic text.
 
@@ -254,4 +278,20 @@ expect {
 	image = [0xFF, 0xD8, 0xFF, 0xE0]
 	body = Ape.cover("cover art (front)", "front.jpg".to_utf8().concat([0]).concat(image))
 	body == Picture({ mime: "image/jpeg", kind: 3, desc: "front.jpg", size: 4, data: image })
+}
+
+# A text item over Model.max_text bytes is not decoded: its frame says it is
+# too big, and the clean field it would give is TooBig.
+expect {
+	le = |v| [v % 256, (v // 256) % 256, (v // 65536) % 256, v // 16777216].map(|x| x.to_u8_wrap())
+	item = |key, value| le(value.len()).concat(le(0)).concat(key.to_utf8()).concat([0]).concat(value)
+	n = Model.max_text + 1
+	items = item("Title", List.repeat('a', n)).concat(item("Genre", List.repeat('b', n))).concat(item("Artist", "Someone".to_utf8()))
+	footer = "APETAGEX".to_utf8().concat(le(2000)).concat(le(items.len() + 32)).concat(le(3)).concat(le(0)).concat(List.repeat(0, 8))
+	t = Ape.read(items.concat(footer))
+	t.frames.map(|f| (f.body, f.encoding)).take_first(1) == [(TooBig({ size: n, unsync: NotUnsynchronized }), Known(Utf8))]
+		and t.warnings == []
+		and t.clean.title == TooBig(n)
+		and t.clean.artist == Known("Someone")
+		and t.clean.genres == []
 }

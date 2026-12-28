@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"strings"
 	"testing"
 )
 
@@ -192,6 +194,56 @@ func TestFrameOffsets(t *testing.T) {
 		}
 		if frames < 2 {
 			t.Errorf("file %d: only %d frames checked", i, frames)
+		}
+	}
+}
+
+// A text frame past the limit isn't put in the JSON: the frame says it's too
+// big, the clean field is listed under too_big, the views show it, --check
+// calls it a problem, and the frame's offset and size find its bytes in the
+// file.
+func TestTooBigText(t *testing.T) {
+	title := append([]byte{0}, bytes.Repeat([]byte("Long title "), 200000)...)
+	path := writeFile(t, "big.mp3", v23Tag(frame23("TIT2", title), frame23("TPE1", text("Someone"))), []byte{0xFF, 0xFB, 0x90, 0})
+	var out, errs bytes.Buffer
+	if code := runWith([]string{"--json", path}, nil, &out, &errs, false); code != 0 {
+		t.Fatalf("exit %d: %s", code, errs.String())
+	}
+	if out.Len() > 4096 {
+		t.Errorf("JSON is %d bytes", out.Len())
+	}
+	r := runJSON(t, path)[0]
+	tag := r.Tags[0]
+	f := tag.Frames[0]
+	if f.Type != "too-big" || num(f.DataSize) != uint64(len(title)) || f.Unsynchronized != "no" || f.Encoding != "latin-1" {
+		t.Errorf("frame %+v", f)
+	}
+	if len(tag.Clean.TooBig) != 1 || tag.Clean.TooBig[0] != (Big{"title", uint64(len(title))}) || tag.Clean.Title != nil || str(tag.Clean.Artist) != "Someone" {
+		t.Errorf("clean %+v", tag.Clean)
+	}
+	file, _ := os.ReadFile(path)
+	if at := tag.Offset + f.Offset; !bytes.Equal(file[at:at+f.Size], title) {
+		t.Errorf("frame bytes at %d differ from the title", at)
+	}
+	views := map[string][]string{
+		"--text":  {"title        (2.1 MB, too big to read)", "TIT2  2.1 MB of text, too big to read"},
+		"--brief": {"Name          (2.1 MB, too big to read)"},
+		"--check": {"ID3v2.3.0: title is 2.1 MB, too big to read"},
+	}
+	for view, wants := range views {
+		out.Reset()
+		args := []string{"--text", view, path}
+		if view == "--text" || view == "--check" {
+			args = []string{view, path}
+		}
+		code := runWith(args, nil, &out, &errs, false)
+		if want := map[bool]int{true: exitDataErr, false: 0}[view == "--check"]; code != want {
+			t.Errorf("%s: exit %d, want %d", view, code, want)
+		}
+		for _, want := range wants {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("%s lacks %q:\n%s", view, want, out.String())
+			}
 		}
 	}
 }

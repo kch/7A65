@@ -186,15 +186,22 @@ Id3 :: [].{
 	read_frame : U8, Str, U64, U64, U8, U8, List(U8), Bool -> Model.Frame
 	read_frame = |major, id, offset, size, f1, f2, data, tag_unsync| match major {
 		2 => {
-			got = Id3.read_body(major, id, data)
+			got = match Id3.oversized(2, id, data, Id3.tag_unsync_of(tag_unsync)) {
+				Ok(big) => big
+				Err(Fits) => Id3.read_body(major, id, data)
+			}
 			{ id, offset, size, flags: [], warnings: got.warnings, encoding: got.encoding, body: got.body }
 		}
-		3 => Id3.read_v23_frame(id, offset, size, f1, f2, data)
+		3 => Id3.read_v23_frame(id, offset, size, f1, f2, data, tag_unsync)
 		_ => Id3.read_v24_frame(id, offset, size, f1, f2, data, tag_unsync)
 	}
 
-	read_v23_frame : Str, U64, U64, U8, U8, List(U8) -> Model.Frame
-	read_v23_frame = |id, offset, size, f1, f2, data| {
+	## How a tag that unsynchronizes as a whole stores its frames.
+	tag_unsync_of : Bool -> Model.Unsync
+	tag_unsync_of = |tag_unsync| if (tag_unsync) TagUnsynchronized else NotUnsynchronized
+
+	read_v23_frame : Str, U64, U64, U8, U8, List(U8), Bool -> Model.Frame
+	read_v23_frame = |id, offset, size, f1, f2, data, tag_unsync| {
 		compressed = Id3.flag_set(f2, 0x80)
 		encrypted = Id3.flag_set(f2, 0x40)
 		grouped = Id3.flag_set(f2, 0x20)
@@ -207,10 +214,12 @@ Id3 :: [].{
 			(grouped, "grouped"),
 		])
 		skip = (if (compressed) 4 else 0) + (if (encrypted) 1 else 0) + (if (grouped) 1 else 0)
-		got = match (encrypted, compressed) {
-			(True, _) => { body: Encrypted, encoding: Missing, warnings: [] }
-			(_, True) => { body: Compressed({ decompressed: Known(Bytes.be32(data, 0)), data: data.drop_first(skip) }), encoding: Missing, warnings: [] }
-			_ => Id3.read_body(3, id, data.drop_first(skip))
+		stored = data.drop_first(skip)
+		got = match (encrypted, compressed, Id3.oversized(3, id, stored, Id3.tag_unsync_of(tag_unsync))) {
+			(True, _, _) => { body: Encrypted, encoding: Missing, warnings: [] }
+			(_, True, _) => { body: Compressed({ decompressed: Known(Bytes.be32(data, 0)), data: stored }), encoding: Missing, warnings: [] }
+			(_, _, Ok(big)) => big
+			(_, _, Err(Fits)) => Id3.read_body(3, id, stored)
 		}
 		{ id, offset, size, flags, warnings: got.warnings, encoding: got.encoding, body: got.body }
 	}
@@ -234,6 +243,18 @@ Id3 :: [].{
 		])
 		skip = (if (grouped) 1 else 0) + (if (encrypted) 1 else 0) + (if (length_given) 4 else 0)
 		stored = data.drop_first(skip)
+		stored_unsync = match (unsync, tag_unsync) {
+			(True, _) => FrameUnsynchronized
+			(_, True) => TagUnsynchronized
+			_ => NotUnsynchronized
+		}
+		# A frame of text too big to read is left as stored, never resynchronized.
+		if !encrypted and !compressed {
+			match Id3.oversized(4, id, stored, stored_unsync) {
+				Ok(big) => return { id, offset, size, flags, warnings: [], encoding: big.encoding, body: big.body }
+				Err(Fits) => {}
+			}
+		}
 		# Unsynchronized data never holds 0xFF followed by 0xE0 or more; data that
 		# does was written raw whatever the flag says, and is read as stored.
 		flagged = unsync or tag_unsync
@@ -249,6 +270,23 @@ Id3 :: [].{
 		warnings = got.warnings.concat(Model.texts_if([(raw_anyway, "unsynchronization flag set, but the data was written raw; read as stored")]))
 		{ id, offset, size, flags, warnings, encoding: got.encoding, body: got.body }
 	}
+
+	## For a frame of text over Model.max_text bytes, a body that says it is
+	## too big, with its size and how it is stored, and the encoding its first
+	## byte declares, except for a URL, which declares none. Err for frames
+	## that fit, or that hold no text.
+	oversized : U8, Str, List(U8), Model.Unsync -> Try({ body : Model.Body, encoding : Model.Opt(Model.TextEncoding), warnings : List(Str) }, [Fits])
+	oversized = |major, raw_id, d, unsync| {
+		id = if (major == 2) Names.v23_id(raw_id) else raw_id
+		if d.len() <= Model.max_text or !Id3.holds_text(id) return Err(Fits)
+		Ok({ body: TooBig({ size: d.len(), unsync }), encoding: if (id.starts_with("W")) Missing else Id3.declared_encoding(d), warnings: [] })
+	}
+
+	## True for frames whose whole body is read as text: text and user text
+	## frames, comments, lyrics and URLs. Pictures and other binary frames
+	## are never copied whole into the output.
+	holds_text : Str -> Bool
+	holds_text = |id| id.starts_with("T") or id.starts_with("W") or ["COMM", "USLT", "GRP1", "MVNM", "MVIN"].contains(id)
 
 	## A text frame's body read with its values checked and repaired; Err for
 	## frames that aren't plain text.
@@ -615,6 +653,7 @@ Id3 :: [].{
 			pictures: frames.keep_oks(Model.picture_of).len(),
 			lyrics: frames.any(|f| match f.body {
 				Lyrics(n) => n.text.text.trim() != ""
+				TooBig(_) => f.id == "USLT" or f.id == "ULT"
 				_ => False
 			}),
 		}
@@ -628,11 +667,12 @@ Id3 :: [].{
 	}
 
 	## The first non-empty text frame among `ids` as a field: Fixed when
-	## reading it took a repair.
+	## reading it took a repair, TooBig when it is too big to read.
 	first_field : List(Model.Frame), List(Str) -> Model.Field(Str)
 	first_field = |frames, ids| {
-		found = frames.keep_if(|f| ids.contains(f.id)).find_first(|f| Id3.text_of(f).map_ok(|v| Model.joined(v) != "") ?? False)
+		found = frames.keep_if(|f| ids.contains(f.id)).find_first(|f| Id3.source_of(f).map_ok(|s| s != Known("")) ?? False)
 		match found {
+			Ok({ body: TooBig({ size, .. }), .. }) => TooBig(size)
 			Ok(f) => {
 				values = Id3.values_of(f) ?? []
 				value = Model.joined(Model.texts_of(values))
@@ -645,10 +685,19 @@ Id3 :: [].{
 		}
 	}
 
-	## The values of the first text frame among `ids` that has text, joined.
-	first_text : List(Model.Frame), List(Str) -> Model.Opt(Str)
+	## The values of the first text frame among `ids` that has text, joined,
+	## or the size of that frame when it is too big to read.
+	first_text : List(Model.Frame), List(Str) -> Model.Source
 	first_text = |frames, ids|
-		Model.opt(frames.keep_if(|f| ids.contains(f.id)).keep_oks(Id3.text_of).map(Model.joined).find_first(|v| v != ""))
+		frames.keep_if(|f| ids.contains(f.id)).keep_oks(Id3.source_of).find_first(|s| s != Known("")) ?? Missing
+
+	## A text frame's values joined, or its size when it is too big to read.
+	source_of : Model.Frame -> Try(Model.Source, [NotText])
+	source_of = |f| match f.body {
+		Text(values) => Ok(Known(Model.joined(Model.texts_of(values))))
+		TooBig({ size, .. }) => Ok(TooBig(size))
+		_ => Err(NotText)
+	}
 
 	## The first value of the user text frame (TXXX) with this description,
 	## compared without regard to ASCII case.
@@ -675,11 +724,10 @@ Id3 :: [].{
 	text_of = |f| Id3.values_of(f).map_ok(Model.texts_of)
 
 	## TDRC in ID3v2.4; TYER with TDAT (DDMM) in ID3v2.3 and 2.2.
-	date_of : List(Model.Frame) -> Model.Opt(Str)
+	## TDAT and TIME only refine a year, so one too big to read is left out.
+	date_of : List(Model.Frame) -> Model.Source
 	date_of = |frames| match Id3.first_text(frames, ["TDRC"]) {
-		Known(d) => Known(d)
 		Missing => match Id3.first_text(frames, ["TYER", "TYE"]) {
-			Missing => Missing
 			Known(year) => match Id3.first_text(frames, ["TDAT", "TDA"]) {
 				Known(ddmm) if Id3.digits(ddmm, 4) and Id3.digits(year, 4) => {
 					dm = ddmm.to_utf8()
@@ -696,7 +744,9 @@ Id3 :: [].{
 				}
 				_ => Known(year)
 			}
+			year_source => year_source
 		}
+		found => found
 	}
 
 	## True when `s` is exactly `n` ASCII digits.
@@ -749,7 +799,9 @@ Id3 :: [].{
 
 	## The comment with no description, or else the first one that isn't an
 	## iTunes data comment such as iTunNORM or iTunSMPB.
-	## It is fixed when its text was repaired.
+	## It is fixed when its text was repaired. A comment too big to read has
+	## no description to choose by, so it counts only when no other comment
+	## does.
 	comment_of : List(Model.Frame) -> Model.Field(Str)
 	comment_of = |frames| {
 		notes = frames.keep_oks(Id3.comment_note).keep_if(|n| n.text != "")
@@ -757,10 +809,17 @@ Id3 :: [].{
 			Ok(plain) => Ok(plain)
 			Err(_) => notes.find_first(|n| !n.desc.starts_with("iTun"))
 		}
-		match picked {
-			Ok({ text, repair: Known(r), .. }) => Fixed({ value: text, raw: r.stored, how: r.how })
-			Ok({ text, .. }) => Known(text)
-			Err(_) => Missing
+		big_comment = frames.keep_oks(
+			|f| match f.body {
+				TooBig({ size, .. }) if f.id == "COMM" or f.id == "COM" => Ok(size)
+				_ => Err(NotComment)
+			},
+		).first()
+		match (picked, big_comment) {
+			(Ok({ text, repair: Known(r), .. }), _) => Fixed({ value: text, raw: r.stored, how: r.how })
+			(Ok({ text, .. }), _) => Known(text)
+			(_, Ok(size)) => TooBig(size)
+			_ => Missing
 		}
 	}
 
@@ -1294,3 +1353,55 @@ expect Id3.stored_positions([0xFF, 0, 0xE0, 0xFF, 0, 0, 1], [0, 2, 3, 4, 9]) == 
 
 # ID3v1 fields sit at fixed offsets.
 expect Id3.read("TAG".to_utf8().concat(List.repeat(0, 30 + 30 + 30 + 4 + 28)).concat([0, 7, 17])).frames.map(|f| f.offset) == [3, 33, 63, 93, 97, 126, 127]
+
+# A frame of text over Model.max_text bytes is not decoded: its body says it
+# is too big, with its size and how it is stored, it keeps its declared
+# encoding, and the clean field it would give is TooBig. One of exactly
+# Model.max_text bytes is read, and a picture of any size is not affected.
+expect {
+	ss = |n| [(n // 2097152) % 128, (n // 16384) % 128, (n // 128) % 128, n % 128].map(|x| x.to_u8_wrap())
+	be32 = |n| [n // 16777216, (n // 65536) % 256, (n // 256) % 256, n % 256].map(|x| x.to_u8_wrap())
+	f3 = |id, body| id.to_utf8().concat(be32(body.len())).concat([0, 0]).concat(body)
+	f4 = |id, flags, body| id.to_utf8().concat(ss(body.len())).concat([0, flags]).concat(body)
+	tag = |major, flags, frames| [0x49, 0x44, 0x33, major, 0, flags].concat(ss(frames.len())).concat(frames)
+	big = List.repeat('a', Model.max_text)
+	n = Model.max_text + 1
+	v23 = Id3.read(
+		tag(3, 0, f3("TIT2", [1].concat(big))
+			.concat(f3("TALB", [0].concat(List.repeat('a', Model.max_text - 1))))
+			.concat(f3("TRCK", [0].concat(big)))
+			.concat(f3("COMM", [0].concat("eng".to_utf8()).concat(big)))
+			.concat(f3("USLT", [0].concat("eng".to_utf8()).concat(big)))
+			.concat(f3("WOAR", big.append('a')))
+			.concat(f3("APIC", [0].concat("image/png".to_utf8()).concat([0, 3, 0]).concat(big)))),
+	)
+	v24 = Id3.read(tag(4, 0, f4("TIT2", 0x02, [3].concat(big))))
+	whole = Id3.read(tag(3, 0x80, f3("TPE1", [0].concat(big))))
+	v23.frames.map(|f| (f.body, f.encoding)).take_first(6)
+	== [
+		(TooBig({ size: n, unsync: NotUnsynchronized }), Known(Utf16)),
+		(Text([Model.plain(Str.repeat("a", Model.max_text - 1))]), Known(Latin1)),
+		(TooBig({ size: n, unsync: NotUnsynchronized }), Known(Latin1)),
+		(TooBig({ size: n + 3, unsync: NotUnsynchronized }), Known(Latin1)),
+		(TooBig({ size: n + 3, unsync: NotUnsynchronized }), Known(Latin1)),
+		(TooBig({ size: n, unsync: NotUnsynchronized }), Missing),
+	]
+		and v23.clean.pictures == 1
+		and v23.clean.title == TooBig(n)
+		and v23.clean.track == TooBig(n)
+		and v23.clean.comment == TooBig(n + 3)
+		and v23.clean.lyrics
+		and v24.frames.map(|f| f.body) == [TooBig({ size: n, unsync: FrameUnsynchronized })]
+		and whole.frames.map(|f| f.body) == [TooBig({ size: n, unsync: TagUnsynchronized })]
+		and whole.clean.artist == TooBig(n)
+}
+
+# A comment too big to read gives way to one that can be read.
+expect {
+	be32 = |n| [n // 16777216, (n // 65536) % 256, (n // 256) % 256, n % 256].map(|x| x.to_u8_wrap())
+	f3 = |id, body| id.to_utf8().concat(be32(body.len())).concat([0, 0]).concat(body)
+	frames = f3("COMM", [0].concat("eng".to_utf8()).concat(List.repeat('a', Model.max_text))).concat(f3("COMM", [0].concat("eng".to_utf8()).concat("x".to_utf8()).concat([0]).concat("note".to_utf8())))
+	size = frames.len()
+	t = Id3.read([0x49, 0x44, 0x33, 3, 0, 0, (size // 2097152).to_u8_wrap(), ((size // 16384) % 128).to_u8_wrap(), ((size // 128) % 128).to_u8_wrap(), (size % 128).to_u8_wrap()].concat(frames))
+	t.clean.comment == Known("note")
+}

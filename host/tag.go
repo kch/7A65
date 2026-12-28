@@ -87,6 +87,14 @@ type Clean struct {
 	Lyrics        bool     `json:"lyrics"`
 	Fixed         []Fix    `json:"fixed"`
 	Invalid       []Raw    `json:"invalid"`
+	TooBig        []Big    `json:"too_big"`
+}
+
+// Big is a clean field in a frame too big to read, and the size of the
+// frame's text. The frame says where its bytes are in the file.
+type Big struct {
+	Field string `json:"field"`
+	Size  uint64 `json:"size"`
 }
 
 // Traktor is the analysis Traktor keeps in a TRAKTOR4 PRIV frame. Times are
@@ -176,6 +184,9 @@ type Frame struct {
 	DecompressedSize *uint64 `json:"decompressed_size"`
 	// A TRAKTOR4 PRIV frame's decoded analysis.
 	Traktor *Traktor `json:"traktor"`
+	// How a frame too big to read is stored unsynchronized: "no", or by the
+	// whole "tag" or the "frame" itself.
+	Unsynchronized string `json:"unsynchronized"`
 }
 
 // decodeTag decodes the parser's JSON for one tag.
@@ -257,6 +268,9 @@ func (r FileResult) problems() []string {
 		}
 		for _, bad := range t.Clean.Invalid {
 			out = append(out, fmt.Sprintf("%s: %s %q is %s", name, bad.Field, bad.Raw, invalidNote(bad.Field)))
+		}
+		for _, big := range t.Clean.TooBig {
+			out = append(out, fmt.Sprintf("%s: %s is %s, too big to read", name, big.Field, bytesText(big.Size)))
 		}
 	}
 	return out

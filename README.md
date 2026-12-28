@@ -80,6 +80,11 @@ common ones, shows the corrected text, and keeps the original next to it:
 Values that are present but make no sense (a date of "20O4", track "x/12",
 a key of "Q") are kept as they were and marked invalid, not guessed at.
 
+A text value over 1 MB is not read at all: `tags` says the field is too big,
+with its size, and `--check` counts it as a problem. In the JSON every frame
+has its offset in the tag, so a program that wants the value can read it
+from the file.
+
 ## Exit status
 
 Follows the BSD `sysexits` codes:

@@ -15,8 +15,32 @@ Model :: [].{
 	}
 
 	## A clean field, judged: absent, present and valid, repaired into a valid
-	## value from the raw text (saying how), or present but not usable.
-	Field(a) : [Missing, Known(a), Fixed({ value : a, raw : Str, how : Fix }), Invalid(Str)]
+	## value from the raw text (saying how), present but not usable, or in a
+	## frame too big to read, with the frame's size.
+	Field(a) : [Missing, Known(a), Fixed({ value : a, raw : Str, how : Fix }), Invalid(Str), TooBig(U64)]
+
+	## The text a clean field is read from: none, the text, or the size of a
+	## frame too big to read.
+	Source : [Missing, Known(Str), TooBig(U64)]
+
+	## The most bytes of text one frame is read from. A frame of text past it
+	## is not decoded, so a huge value can't blow up the output: its body says
+	## it is too big, with its size, and a consumer reads it from the file.
+	max_text : U64
+	max_text = 1048576
+
+	## How a frame's bytes are stored unsynchronized, which a consumer reading
+	## them from the file has to undo: not at all, by the whole tag, or by the
+	## frame itself.
+	Unsync : [NotUnsynchronized, TagUnsynchronized, FrameUnsynchronized]
+
+	## The JSON name of how a frame is stored unsynchronized.
+	unsync_name : Unsync -> Str
+	unsync_name = |u| match u {
+		NotUnsynchronized => "no"
+		TagUnsynchronized => "tag"
+		FrameUnsynchronized => "frame"
+	}
 
 	## How a clean value was repaired from what the tag held.
 	Fix : [
@@ -131,6 +155,9 @@ Model :: [].{
 		Traktor({ size : U64, analysis : TraktorAnalysis }),
 		Encrypted,
 		Unknown({ preview : Str }),
+		## A frame of text over Model.max_text bytes, not decoded: the size of
+		## its text and how it is stored.
+		TooBig({ size : U64, unsync : Unsync }),
 	]
 
 	## A comment or lyrics: language, description, text.
@@ -519,7 +546,7 @@ Model :: [].{
 	}
 
 	## "1" or "0" as yes or no; anything else is not set.
-	flag : Opt(Str) -> Opt(Bool)
+	flag : Source -> Opt(Bool)
 	flag = |t| match t {
 		Known(v) if v.trim() == "1" => Known(True)
 		Known(v) if v.trim() == "0" => Known(False)
@@ -552,9 +579,10 @@ Model :: [].{
 	## A track or disc position from text: "3", "3/12" or "/12". Each half
 	## is digits or empty, and 0 counts as unset. Anything else, such as a
 	## vinyl side "A1" or "3/x", is Invalid with the text.
-	position : Opt(Str) -> Field(Position)
+	position : Source -> Field(Position)
 	position = |t| match t {
 		Missing => Missing
+		TooBig(size) => TooBig(size)
 		Known(raw) if raw.trim() == "" => Missing
 		Known(raw) => {
 			s = raw.trim()
@@ -605,9 +633,10 @@ Model :: [].{
 
 	## A date field from a tag's text: Known when it parses, Invalid with the
 	## text when it doesn't, Missing when there is none.
-	date_from : Opt(Str) -> Field(Date)
+	date_from : Source -> Field(Date)
 	date_from = |raw| match raw {
 		Missing => Missing
+		TooBig(size) => TooBig(size)
 		Known(t) if t.trim() == "" => Missing
 		Known(t) => match Date.parse(t) {
 			Ok(found) => Known(found)
@@ -630,9 +659,10 @@ Model :: [].{
 	}
 
 	## A key field from tag text.
-	key_from : Opt(Str) -> Field(MusicalKey)
+	key_from : Source -> Field(MusicalKey)
 	key_from = |raw| match raw {
 		Missing => Missing
+		TooBig(size) => TooBig(size)
 		Known(t) if t.trim() == "" => Missing
 		Known(t) => match MusicalKey.parse(t) {
 			Ok(k) => Known(k)
@@ -643,9 +673,10 @@ Model :: [].{
 	## A tempo field from tag text, in hundredths of a beat per minute, 20 to
 	## 999 BPM. "128", "127.5" and "128.00" read as they are; a trailing
 	## "BPM" is removed, and that counts as a fix.
-	tempo_from : Opt(Str) -> Field(U64)
+	tempo_from : Source -> Field(U64)
 	tempo_from = |raw| match raw {
 		Missing => Missing
+		TooBig(size) => TooBig(size)
 		Known(t) if t.trim() == "" => Missing
 		Known(t) => {
 			s = t.trim()
@@ -685,9 +716,10 @@ Model :: [].{
 	}
 
 	## An energy level, 1 to 10, as Mixed In Key writes it.
-	energy_from : Opt(Str) -> Field(U8)
+	energy_from : Source -> Field(U8)
 	energy_from = |raw| match raw {
 		Missing => Missing
+		TooBig(size) => TooBig(size)
 		Known(t) if t.trim() == "" => Missing
 		Known(t) => match U64.from_str(t.trim()) {
 			Ok(n) if n >= 1 and n <= 10 => Known(n.to_u8_wrap())

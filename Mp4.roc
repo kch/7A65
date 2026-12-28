@@ -179,6 +179,7 @@ Mp4 :: [].{
 	value_of = |id, code, d| {
 		numeric = code == 21 or code == 22 or (code == 0 and Mp4.numeric_items.contains(id))
 		match code {
+			1 | 2 if d.len() > Model.max_text => { values: [TooBig(d.len())], warnings: [] }
 			1 => Mp4.utf8_values(d)
 			2 => { values: [Text(Str.from_utf16_be_lossy(d))], warnings: [] }
 			13 | 14 | 27 => Mp4.image_value(code, d)
@@ -271,6 +272,10 @@ Mp4 :: [].{
 			)
 		}
 		if item.values.is_empty() return [frame(Unknown({ preview: item.contents }))]
+		match Mp4.too_big(item) {
+			Ok(size) => return [{ ..frame(TooBig({ size, unsync: NotUnsynchronized })), encoding: Mp4.text_encoding(item.types) }]
+			Err(Fits) => {}
+		}
 		match item.id {
 			"----" => [{ ..frame(UserText({ desc: item.desc, values: texts.map(Model.plain) })), encoding: Mp4.text_encoding(item.types) }]
 			"\u(a9)cmt" => [{ ..frame(Comment({ lang: "", desc: "", text: Model.plain(joined) })), encoding: Mp4.text_encoding(item.types) }]
@@ -313,6 +318,7 @@ Mp4 :: [].{
 		Num({ mag, .. }) => mag.to_str()
 		Pair(n, total) => if (total == 0) n.to_str() else "${n.to_str()}/${total.to_str()}"
 		Image(_, mime, data) => "${if (mime == "") "image" else mime}, ${data.len().to_str()} bytes"
+		TooBig(size) => "text, ${size.to_str()} bytes"
 		Bytes(d) => Bytes.hex(d)
 	}
 
@@ -391,10 +397,7 @@ Mp4 :: [].{
 					_ => False
 				},
 			),
-			lyrics: match text("\u(a9)lyr") {
-				Known(_) => True
-				Missing => False
-			},
+			lyrics: text("\u(a9)lyr") != Missing,
 		}
 	}
 
@@ -413,13 +416,29 @@ Mp4 :: [].{
 
 	## The text values of the first matching item that has any, trimmed and
 	## joined.
-	first_text : List(Item), (Item -> Bool) -> Model.Opt(Str)
+	## The text values of the first picked item that has any, joined, or
+	## the size of that item's text when it is too big to read.
+	first_text : List(Item), (Item -> Bool) -> Model.Source
 	first_text = |items, pick|
 		items
 			.keep_if(pick)
-			.map(|item| Model.joined(item.values.keep_if(Mp4.is_text).map(|v| Mp4.value_text(item.id, v))))
-			.find_first(|s| s != "")
-			.map_ok(|s| Known(s)) ?? Missing
+			.map(
+				|item| match Mp4.too_big(item) {
+					Ok(size) => TooBig(size)
+					Err(Fits) => Known(Model.joined(item.values.keep_if(Mp4.is_text).map(|v| Mp4.value_text(item.id, v))))
+				},
+			)
+			.find_first(|s| s != Known("")) ?? Missing
+
+	## The size of an item's first text value too big to read.
+	too_big : Item -> Try(U64, [Fits])
+	too_big = |item|
+		item.values.keep_oks(
+			|v| match v {
+				TooBig(size) => Ok(size)
+				_ => Err(Fits)
+			},
+		).first().map_err(|_| Fits)
 
 	is_text : Value -> Bool
 	is_text = |v| match v {
@@ -454,6 +473,7 @@ Mp4 :: [].{
 				|v| match v {
 					Pair(n, total) => Ok(Model.position_of(Mp4.nonzero(n), Mp4.nonzero(total)))
 					Text(s) => Ok(Model.position(Known(s)))
+					TooBig(size) => Ok(TooBig(size))
 					_ => Err(NotPosition)
 				},
 			)
@@ -486,6 +506,8 @@ Value : [
 	Pair(U64, U64),
 	Image(U64, Str, List(U8)),
 	Bytes(List(U8)),
+	## Text over Model.max_text bytes, not decoded: its size.
+	TooBig(U64),
 ]
 
 # Tests. Fixtures are moov boxes built here from synthetic text.
@@ -666,4 +688,15 @@ expect {
 expect {
 	bpm = |tmpo| Mp4.read(moov_with(box("tmpo".to_utf8(), data_box(21, tmpo)))).clean.bpm
 	bpm([0, 120]) == Known(12000) and bpm([0, 19]) == Invalid("19") and bpm([0x03, 0xE8]) == Invalid("1000") and bpm([0, 0]) == Missing
+}
+
+# A text item over Model.max_text bytes is not decoded: its frame says it is
+# too big, with the encoding its data type declares, and the clean field it
+# would give is TooBig.
+expect {
+	n = Model.max_text + 1
+	t = Mp4.read(moov_with(box(c("nam"), data_box(1, List.repeat('a', n))).concat(box(c("ART"), data_box(1, "Someone".to_utf8())))))
+	t.frames.map(|f| (f.body, f.encoding)).first() == Ok((TooBig({ size: n, unsync: NotUnsynchronized }), Known(Utf8)))
+		and t.clean.title == TooBig(n)
+		and t.clean.artist == Known("Someone")
 }

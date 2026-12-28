@@ -211,6 +211,7 @@ Tags :: [].{
 		Traktor({ size, analysis }) => ("traktor", [("owner", JsonOut.str("TRAKTOR4")), ("data_size", JsonOut.num(size)), ("traktor", Tags.traktor_json(analysis))])
 		Encrypted => ("encrypted", [])
 		Unknown({ preview }) => ("unknown", [("preview", JsonOut.str(preview))])
+		TooBig({ size, unsync }) => ("too-big", [("data_size", JsonOut.num(size)), ("unsynchronized", JsonOut.str(Model.unsync_name(unsync)))])
 	}
 
 	## Traktor's analysis: what Traktor wrote of it, the cue points, loops and
@@ -246,11 +247,13 @@ Tags :: [].{
 	}
 
 	## What a field's judgment adds to the JSON: a fix with the raw text and
-	## how, the raw text of an invalid value, or nothing.
-	judged : Model.Field(a) -> [Repaired(Str, Str), Unusable(Str), Fine]
+	## how, the raw text of an invalid value, the size of a frame too big to
+	## read, or nothing.
+	judged : Model.Field(a) -> [Repaired(Str, Str), Unusable(Str), Oversized(U64), Fine]
 	judged = |f| match f {
 		Fixed({ raw, how, .. }) => Repaired(raw, Model.fix_name(how))
 		Invalid(raw) => Unusable(raw)
+		TooBig(size) => Oversized(size)
 		_ => Fine
 	}
 
@@ -316,10 +319,12 @@ Tags :: [].{
 		verdicts = [("date", Tags.judged(c.date)), ("track", Tags.judged(c.track)), ("disc", Tags.judged(c.disc)), ("bpm", Tags.judged(c.bpm)), ("key", Tags.judged(c.key)), ("energy", Tags.judged(c.energy)), ("title", Tags.judged(c.title)), ("artist", Tags.judged(c.artist)), ("album", Tags.judged(c.album)), ("album_artist", Tags.judged(c.album_artist)), ("composer", Tags.judged(c.composer)), ("grouping", Tags.judged(c.grouping)), ("work", Tags.judged(c.work)), ("movement_name", Tags.judged(c.movement_name)), ("movement", Tags.judged(c.movement)), ("comment", Tags.judged(c.comment))]
 		fixed = verdicts.keep_oks(|(name, j)| match j { Repaired(raw, how) => Ok(JsonOut.obj([("field", JsonOut.str(name)), ("raw", JsonOut.str(raw)), ("how", JsonOut.str(how))])), _ => Err(None) })
 		invalid = verdicts.keep_oks(|(name, j)| match j { Unusable(raw) => Ok(JsonOut.obj([("field", JsonOut.str(name)), ("raw", JsonOut.str(raw))])), _ => Err(None) })
+		too_big = verdicts.keep_oks(|(name, j)| match j { Oversized(size) => Ok(JsonOut.obj([("field", JsonOut.str(name)), ("size", JsonOut.num(size))])), _ => Err(None) })
 		JsonOut.obj(
 			pairs
 				.concat(if (fixed.is_empty()) [] else [("fixed", JsonOut.arr(fixed))])
-				.concat(if (invalid.is_empty()) [] else [("invalid", JsonOut.arr(invalid))]),
+				.concat(if (invalid.is_empty()) [] else [("invalid", JsonOut.arr(invalid))])
+				.concat(if (too_big.is_empty()) [] else [("too_big", JsonOut.arr(too_big))]),
 		)
 	}
 }
@@ -426,4 +431,13 @@ expect {
 expect {
 	json = Tags.clean_json({ ..Model.empty_clean, comment: Fixed({ value: "Caf\u(e9)", raw: "Caf\u(c3)\u(a9)", how: Utf8AsLatin1 }) })
 	json.contains("{\"field\":\"comment\",\"raw\":\"Caf\u(c3)\u(a9)\",\"how\":\"utf8-as-latin1\"}")
+}
+
+# A frame too big to read says so in the JSON, with its size and how it is
+# stored, and the clean record lists the fields it would give.
+expect {
+	frame = Tags.frame_json({ id: "TIT2", offset: 20, size: 9, flags: [], warnings: [], encoding: Known(Latin1), body: TooBig({ size: 9, unsync: TagUnsynchronized }) })
+	clean = Tags.clean_json({ ..Model.empty_clean, title: TooBig(9), comment: TooBig(7) })
+	frame == "{\"id\":\"TIT2\",\"offset\":20,\"size\":9,\"flags\":[],\"warnings\":[],\"type\":\"too-big\",\"encoding\":\"latin-1\",\"data_size\":9,\"unsynchronized\":\"tag\"}"
+		and clean == "{\"too_big\":[{\"field\":\"title\",\"size\":9},{\"field\":\"comment\",\"size\":7}]}"
 }

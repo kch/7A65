@@ -77,7 +77,11 @@ Flac :: [].{
 			2 => [frame([], Unknown({ preview: Flac.peek(b.data.take_first(4)) }))]
 			4 => {
 				block = Flac.read_comments(b.data, b.start)
-				[{ ..frame(block.warnings, Text([Model.plain(block.vendor)])), encoding: Known(Utf8) }].concat(block.comments.map(|c| c.frame))
+				vendor = match block.vendor {
+					Known(text) => Text([Model.plain(text)])
+					TooBig(size) => TooBig({ size, unsync: NotUnsynchronized })
+				}
+				[{ ..frame(block.warnings, vendor), encoding: Known(Utf8) }].concat(block.comments.map(|c| c.frame))
 			}
 			6 => {
 				pic = Flac.read_picture(b.data)
@@ -125,13 +129,21 @@ Flac :: [].{
 	## The vendor string and the comments of a VORBIS_COMMENT block whose data
 	## starts at `base` in the region. Lengths are 32-bit little-endian. Each
 	## comment comes with its frame and, for the summary, its key in capitals.
+	## A vendor string too big to read comes as its size.
 	read_comments = |d, base| {
 		n = d.len()
 		vendor_len = Bytes.le32(d, 0)
-		vendor = Bytes.utf8(d.sublist({ start: 4, len: vendor_len }))
-		vendor_warning = Model.texts_if([(!vendor.ok, "vendor string is not valid UTF-8")])
+		vendor_bytes = d.sublist({ start: 4, len: vendor_len })
+		(vendor, vendor_ok) =
+			if (vendor_bytes.len() > Model.max_text)
+				(TooBig(vendor_bytes.len()), True)
+			else {
+				decoded = Bytes.utf8(vendor_bytes)
+				(Known(decoded.text), decoded.ok)
+			}
+		vendor_warning = Model.texts_if([(!vendor_ok, "vendor string is not valid UTF-8")])
 		count_at = 4 + vendor_len
-		if count_at + 4 > n return { vendor: vendor.text, comments: [], warnings: vendor_warning.append("malformed comment block") }
+		if count_at + 4 > n return { vendor, comments: [], warnings: vendor_warning.append("malformed comment block") }
 		count = Bytes.le32(d, count_at)
 		var $pos = count_at + 4
 		var $comments = []
@@ -145,30 +157,35 @@ Flac :: [].{
 			$pos = start + len
 		}
 		short = Model.texts_if([($comments.len() < count or $pos > n, "malformed comment block: ${count.to_str()} comments declared, ${$comments.len().to_str()} read")])
-		{ vendor: vendor.text, comments: $comments, warnings: vendor_warning.concat(short) }
+		{ vendor, comments: $comments, warnings: vendor_warning.concat(short) }
 	}
 
-	## One "KEY=value" comment. Pictures some writers put in comments as
-	## base64 are reported by size, not repeated in the output.
+	## One "KEY=value" comment, its value trimmed for the summary. Pictures
+	## some writers put in comments as base64 are reported by size, not
+	## repeated in the output, and a value too big to read is not decoded.
 	read_comment = |raw, offset, len, cut| {
 		split = match raw.split_first(0x3D) {
 			Ok({ before, after }) => { key: before, value: after, warnings: [] }
 			Err(_) => { key: [], value: raw, warnings: ["comment without \"=\""] }
 		}
 		key = Bytes.utf8(split.key)
-		value = Bytes.utf8(split.value)
 		upper = key.text.with_ascii_uppercased()
-		bad = if (key.ok and value.ok) [] else ["invalid UTF-8"]
 		picture = upper == "COVERART" or upper == "METADATA_BLOCK_PICTURE"
-		(body, encoding) =
-			if (picture)
-				(Unknown({ preview: "base64 picture, not decoded" }), Missing)
-			else
-				(Text([Model.plain(value.text)]), Known(Utf8))
+		size = split.value.len()
+		got : { body : Model.Body, encoding : Model.Opt(Model.TextEncoding), value : Model.Source, ok : Bool }
+		got = match (picture, size > Model.max_text) {
+			(True, _) => { body: Unknown({ preview: "base64 picture, not decoded" }), encoding: Missing, value: Missing, ok: Bytes.utf8(split.value).ok }
+			(_, True) => { body: TooBig({ size, unsync: NotUnsynchronized }), encoding: Known(Utf8), value: TooBig(size), ok: True }
+			_ => {
+				value = Bytes.utf8(split.value)
+				{ body: Text([Model.plain(value.text)]), encoding: Known(Utf8), value: Known(value.text.trim()), ok: value.ok }
+			}
+		}
+		bad = if (key.ok and got.ok) [] else ["invalid UTF-8"]
 		{
 			key: upper,
-			value: if (picture) "" else value.text.trim(),
-			frame: { id: key.text, offset, size: len, flags: [], warnings: cut.concat(split.warnings).concat(bad), encoding, body },
+			value: got.value,
+			frame: { id: key.text, offset, size: len, flags: [], warnings: cut.concat(split.warnings).concat(bad), encoding: got.encoding, body: got.body },
 		}
 	}
 
@@ -230,8 +247,8 @@ Flac :: [].{
 			date,
 			genres: Flac.values(comments, "GENRE"),
 			comment: match Flac.first(comments, ["COMMENT"]) {
-				Known(v) => Known(v)
 				Missing => Flac.first(comments, ["DESCRIPTION"])
+				found => found
 			},
 			bpm: Model.tempo_from(Flac.first(comments, ["BPM"])),
 			key: Model.key_from(Flac.first(comments, ["KEY", "INITIALKEY"])),
@@ -246,43 +263,68 @@ Flac :: [].{
 			movement_name: text(["MOVEMENTNAME"]),
 			movement: Flac.with_total(Model.position(Flac.first(comments, ["MOVEMENT"])), Flac.first(comments, ["MOVEMENTTOTAL"])),
 			pictures,
-			lyrics: !Flac.values(comments, "LYRICS").is_empty() or !Flac.values(comments, "UNSYNCEDLYRICS").is_empty(),
+			lyrics: Flac.first(comments, ["LYRICS", "UNSYNCEDLYRICS"]) != Missing,
 		}
 	}
 
 	## The distinct non-empty values of one key, in file order.
 	## At most Model.max_values are kept, so checking for repeats stays cheap.
+	values : List(Comment), Str -> List(Str)
 	values = |comments, key|
-		Model.distinct(comments.keep_if(|c| c.key == key and c.value != "").map(|c| c.value))
+		Model.distinct(
+			comments.keep_oks(
+				|c| match c.value {
+					Known(v) if c.key == key and v != "" => Ok(v)
+					_ => Err(NoText)
+				},
+			),
+		)
 
-	## All values of the first of `keys` that has any, joined.
-	joined = |comments, keys|
-		keys
-			.map(|k| Flac.values(comments, k))
-			.find_first(|vs| !vs.is_empty())
-			.map_ok(|vs| Known(Str.join_with(vs, "; "))) ?? Missing
+	## All values of the first of `keys` that has any, joined, or the size of
+	## the first of them too big to read.
+	joined : List(Comment), List(Str) -> Model.Source
+	joined = |comments, keys| {
+		too_big = |key| comments.find_first(|c| c.key == key and Flac.is_too_big(c.value))
+		keys.keep_oks(
+			|k| match (too_big(k), Flac.values(comments, k)) {
+				(Ok(c), _) => Ok(c.value)
+				(_, []) => Err(NoValue)
+				(_, vs) => Ok(Known(Str.join_with(vs, "; ")))
+			},
+		).first() ?? Missing
+	}
 
-	## The first value of the first of `keys` that has any.
-	first = |comments, keys| Model.opt(keys.keep_oks(|k| Flac.values(comments, k).first()).first())
+	## The first value of the first of `keys` that has any, or its size when
+	## it is too big to read.
+	first : List(Comment), List(Str) -> Model.Source
+	first = |comments, keys|
+		keys.keep_oks(|k| comments.find_first(|c| c.key == k and c.value != Known("") and c.value != Missing).map_ok(|c| c.value)).first() ?? Missing
+
+	is_too_big : Model.Source -> Bool
+	is_too_big = |value| match value {
+		TooBig(_) => True
+		_ => False
+	}
 
 	number = |text| match text {
 		Known(s) => Model.number(s)
-		Missing => Missing
+		_ => Missing
 	}
 
 	## A position with its total taken from a separate key such as
 	## TRACKTOTAL when that holds one; an invalid position stays invalid.
-	with_total : Model.Field(Model.Position), Model.Opt(Str) -> Model.Field(Model.Position)
+	with_total : Model.Field(Model.Position), Model.Source -> Model.Field(Model.Position)
 	with_total = |pos, total_text| {
 		total = match total_text {
 			Known(t) => match Model.part(t.trim()) {
 				Ok(n) => n
 				Err(_) => Missing
 			}
-			Missing => Missing
+			_ => Missing
 		}
 		match (pos, total) {
 			(Invalid(raw), _) => Invalid(raw)
+			(TooBig(size), _) => TooBig(size)
 			(_, Missing) => pos
 			(_, Known(_)) => Model.position_of(Model.number_of(pos), total)
 		}
@@ -323,6 +365,10 @@ Flac :: [].{
 			.concat(Flac.sample_be32(data.len()))
 			.concat(data)
 }
+
+## One comment as read: its key in capitals, its value trimmed (none for a
+## picture), or its size when it is too big to read, and its frame.
+Comment : { key : Str, value : Model.Source, frame : Model.Frame }
 
 ## One metadata block as read: its type, where its data starts in the
 ## region, its declared length, the bytes left in the region after its header,
@@ -407,3 +453,18 @@ expect {
 
 expect Flac.read("fLaC".to_utf8()).frames == []
 expect Flac.read("fLaC".to_utf8().concat(Flac.sample_block(4, True, [200, 0, 0, 0]))).frames.len() == 1
+
+# A comment over Model.max_text bytes is not decoded: its frame says it is too
+# big, the clean field it would give is TooBig, and lyrics too big to read are
+# still lyrics.
+expect {
+	n = Model.max_text + 1
+	title = "TITLE=".to_utf8().concat(List.repeat('a', n))
+	lyrics = "LYRICS=".to_utf8().concat(List.repeat('l', n))
+	comments = Flac.sample_le32(6).concat("vendor".to_utf8()).concat(Flac.sample_le32(3)).concat([title, lyrics, "ARTIST=Someone".to_utf8()].join_map(|c| Flac.sample_le32(c.len()).concat(c)))
+	t = Flac.read("fLaC".to_utf8().concat(Flac.sample_block(0, False, Flac.sample_streaminfo)).concat(Flac.sample_block(4, True, comments)))
+	t.frames.map(|f| (f.id, f.body)).get(2) == Ok(("TITLE", TooBig({ size: n, unsync: NotUnsynchronized })))
+		and t.clean.title == TooBig(n)
+		and t.clean.artist == Known("Someone")
+		and t.clean.lyrics
+}

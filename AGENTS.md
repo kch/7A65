@@ -77,8 +77,15 @@ unsigned arithmetic uses `Bytes.sat_sub` where it could go below zero.
 
 ## Types worth knowing
 
-- `Field(a)`: `Missing`, `Known(a)`, `Fixed({ value, raw, how })` or
-  `Invalid(raw)`. Clean text, dates, positions, tempo, key and energy use it.
+- `Field(a)`: `Missing`, `Known(a)`, `Fixed({ value, raw, how })`,
+  `Invalid(raw)` or `TooBig(size)`. Clean text, dates, positions, tempo, key
+  and energy use it.
+- `TooBig`: a frame of text over `Model.max_text` (1 MB) is not decoded or
+  copied. Its body is `TooBig({ size, unsync })`, saying how its bytes are
+  stored unsynchronized, the clean field it would give is `TooBig(size)`,
+  listed in the JSON's `too_big`, and a consumer reads the frame from the
+  file by its offset. Pictures are never copied into the JSON, so they have
+  no limit.
 - `TextValue`: one value of a text, user-text or ID3v1 field frame, with
   its own repair when reading it took one: the text the fix started from
   (`stored`), the stored bytes and the `Fix`. `Model.plain` builds a value

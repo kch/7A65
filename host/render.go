@@ -71,6 +71,9 @@ func renderTag(w io.Writer, p palette, t Tag) {
 	for _, r := range c.Invalid {
 		fmt.Fprintf(w, "    %s%-12s%s %s%s%s %s(%s)%s\n", p.dim, r.Field, p.reset, p.red, clean(r.Raw), p.reset, p.dim, invalidNote(r.Field), p.reset)
 	}
+	for _, b := range c.TooBig {
+		fmt.Fprintf(w, "    %s%-12s%s %s(%s, too big to read)%s\n", p.dim, b.Field, p.reset, p.red, bytesText(b.Size), p.reset)
+	}
 	for _, f := range c.Fixed {
 		fmt.Fprintf(w, "    %s%-12s %s, read as %q%s\n", p.dim, "fixed", f.How, clean(f.Raw), p.reset)
 	}
@@ -190,6 +193,12 @@ func frameText(f Frame) string {
 		return fmt.Sprintf("zlib-compressed, %s, not decoded", bytesText(num(f.DataSize)))
 	case "encrypted":
 		return fmt.Sprintf("encrypted, %s, not decoded", bytesText(uint64(f.Size)))
+	case "too-big":
+		s := fmt.Sprintf("%s of text, too big to read", bytesText(num(f.DataSize)))
+		if f.Unsynchronized == "tag" || f.Unsynchronized == "frame" {
+			s += ", stored unsynchronized by the " + f.Unsynchronized
+		}
+		return s
 	default:
 		if f.Preview == "" {
 			return bytesText(uint64(f.Size))
@@ -410,6 +419,13 @@ func renderBrief(w io.Writer, r FileResult, color bool, mode coverMode, terminal
 			}
 			add(fmt.Sprintf("%s%-13s%s %s%s%s %s(%s)%s", p.dim, label, p.reset, p.red, clean(r.Raw), p.reset, p.dim, invalidNote(r.Field), p.reset), 14)
 		}
+		for _, b := range c.TooBig {
+			label := briefLabel[b.Field]
+			if label == "" {
+				label = b.Field
+			}
+			add(fmt.Sprintf("%s%-13s%s %s(%s, too big to read)%s", p.dim, label, p.reset, p.red, bytesText(b.Size), p.reset), 14)
+		}
 		if c.Year != nil {
 			field("Year", strconv.FormatUint(*c.Year, 10), "")
 		}
@@ -518,6 +534,14 @@ func renderBrief(w io.Writer, r FileResult, color bool, mode coverMode, terminal
 	for i, l := range text {
 		fmt.Fprintf(w, "%s  %s\n", left[i], l)
 	}
+}
+
+// briefLabel is what the brief view calls each clean field.
+var briefLabel = map[string]string{
+	"title": "Name", "artist": "Artist", "album_artist": "Album Artist", "album": "Album",
+	"grouping": "Grouping", "composer": "Composer", "work": "Work", "movement_name": "Movement",
+	"movement": "Movement", "date": "Year", "track": "Track", "disc": "Disc", "bpm": "BPM",
+	"key": "Key", "energy": "Energy", "comment": "Comments",
 }
 
 // mainTag is the tag that speaks for a file: its FLAC metadata or MP4 tags
