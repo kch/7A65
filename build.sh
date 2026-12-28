@@ -24,6 +24,8 @@ roc test Ape.roc
 roc test Lyrics3.roc
 roc test Flac.roc
 roc test Mp4.roc
+roc test Mpeg.roc
+roc test Audio.roc
 roc test Traktor.roc
 roc test JsonOut.roc
 roc test Names.roc

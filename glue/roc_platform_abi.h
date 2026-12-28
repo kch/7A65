@@ -226,6 +226,9 @@ extern RocStr roc_parse(RocList arg0);
 /* Entrypoint: cover_for_host */
 extern RocList roc_cover(RocList arg0);
 
+/* Entrypoint: audio_for_host */
+extern RocStr roc_audio(RocList arg0);
+
 
 // HostedFunctions Registry
 

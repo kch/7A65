@@ -1,4 +1,4 @@
-// Roc runtime symbols and the one call into the Roc ID3 parser.
+// Roc runtime symbols and the calls into the Roc parser.
 #include "roc_host.h"
 
 #include <stdio.h>
@@ -75,8 +75,8 @@ static RocList u8_list(const uint8_t *bytes, size_t len) {
     return l;
 }
 
-uint8_t *tags_parse(const uint8_t *bytes, size_t len, size_t *out_len) {
-    RocStr s = roc_parse(u8_list(bytes, len)); // Roc owns the list from here
+// Copies a string Roc returned into a malloc'd buffer and releases it.
+static uint8_t *str_out(RocStr s, size_t *out_len) {
     const uint8_t *p;
     size_t n;
     if (str_is_small(s)) {
@@ -87,11 +87,19 @@ uint8_t *tags_parse(const uint8_t *bytes, size_t len, size_t *out_len) {
         n = s.length;
     }
     uint8_t *out = malloc(n ? n : 1);
-    if (!out) { fputs("tags_parse: out of memory\n", stderr); exit(1); }
+    if (!out) { fputs("tags: out of memory\n", stderr); exit(1); }
     memcpy(out, p, n);
     str_decref(s);
     *out_len = n;
     return out;
+}
+
+uint8_t *tags_parse(const uint8_t *bytes, size_t len, size_t *out_len) {
+    return str_out(roc_parse(u8_list(bytes, len)), out_len); // Roc owns the list from here
+}
+
+uint8_t *tags_audio(const uint8_t *bytes, size_t len, size_t *out_len) {
+    return str_out(roc_audio(u8_list(bytes, len)), out_len); // Roc owns the list from here
 }
 
 // Releases a List(U8): one refcount word before the data, or, for a slice,

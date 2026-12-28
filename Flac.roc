@@ -146,14 +146,7 @@ Flac :: [].{
 	## (frames), packed from byte 10 as 20, 3, 5 and 36 bits.
 	read_streaminfo = |d| {
 		if d.len() < Flac.streaminfo_len return { warnings: ["STREAMINFO is ${d.len().to_str()} bytes, not ${Flac.streaminfo_len.to_str()}"], body: Unknown({ preview: "" }) }
-		b10 = Bytes.byte(d, 10).to_u64()
-		b11 = Bytes.byte(d, 11).to_u64()
-		b12 = Bytes.byte(d, 12).to_u64()
-		b13 = Bytes.byte(d, 13).to_u64()
-		rate = b10 * 4096 + b11 * 16 + b12 // 16
-		channels = (b12 // 2) % 8 + 1
-		bits = (b12 % 2) * 16 + b13 // 16 + 1
-		frames = (b13 % 16) * 4294967296 + Bytes.be32(d, 14)
+		{ rate, channels, bits, frames } = Flac.streaminfo_numbers(d)
 		{
 			warnings: [],
 			body: Text([
@@ -163,6 +156,51 @@ Flac :: [].{
 				"frames=${frames.to_str()}",
 			].map(Model.plain)),
 		}
+	}
+
+	## The numbers in a STREAMINFO block's data of full length.
+	streaminfo_numbers : List(U8) -> { rate : U64, channels : U64, bits : U64, frames : U64 }
+	streaminfo_numbers = |d| {
+		b10 = Bytes.byte(d, 10).to_u64()
+		b11 = Bytes.byte(d, 11).to_u64()
+		b12 = Bytes.byte(d, 12).to_u64()
+		b13 = Bytes.byte(d, 13).to_u64()
+		{
+			rate: b10 * 4096 + b11 * 16 + b12 // 16,
+			channels: (b12 // 2) % 8 + 1,
+			bits: (b12 % 2) * 16 + b13 // 16 + 1,
+			frames: (b13 % 16) * 4294967296 + Bytes.be32(d, 14),
+		}
+	}
+
+	## The stream a FLAC file's metadata describes, whose audio frames take
+	## `bytes`: STREAMINFO's numbers, and the vendor string of the first
+	## VORBIS_COMMENT block as the encoder. Err when there is no STREAMINFO
+	## block of full length or it gives a sample rate of 0, which no stream
+	## has; a total of 0 samples means STREAMINFO doesn't say.
+	audio : List(U8), U64 -> Try(Model.FlacStream, [NoStreamInfo])
+	audio = |region, bytes| {
+		blocks = Flac.read_blocks(region).blocks
+		info = blocks.find_first(|b| b.kind == StreamInfo) ? |_| NoStreamInfo
+		d = info.data
+		if d.len() < Flac.streaminfo_len return Err(NoStreamInfo)
+		numbers = Flac.streaminfo_numbers(d)
+		if numbers.rate == 0 return Err(NoStreamInfo)
+		vendor = match blocks.find_first(|b| b.kind == VorbisComment) {
+			Ok(b) => match Flac.read_comments(b.data, b.start).vendor {
+				Known(text) if text != "" => Known(text)
+				_ => Missing
+			}
+			Err(_) => Missing
+		}
+		Ok({
+			sample_rate: numbers.rate,
+			channels: numbers.channels,
+			bits: numbers.bits,
+			samples: if (numbers.frames == 0) Missing else Known(numbers.frames),
+			bytes,
+			encoder: vendor,
+		})
 	}
 
 	## The vendor string and the comments of a VORBIS_COMMENT block whose data

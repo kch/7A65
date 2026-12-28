@@ -2,12 +2,14 @@ platform ""
 	requires {
 		parse : List(U8) -> Str,
 		cover : List(U8) -> List(U8),
+		audio : List(U8) -> Str,
 	}
 	exposes []
 	packages {}
 	provides {
 		"roc_parse": parse_for_host,
 		"roc_cover": cover_for_host,
+		"roc_audio": audio_for_host,
 	}
 	targets: {
 		inputs_dir: "targets/",
@@ -38,3 +40,6 @@ parse_for_host = |bytes| parse(bytes)
 
 cover_for_host : List(U8) -> List(U8)
 cover_for_host = |bytes| cover(bytes)
+
+audio_for_host : List(U8) -> Str
+audio_for_host = |bytes| audio(bytes)

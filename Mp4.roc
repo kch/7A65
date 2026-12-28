@@ -547,11 +547,203 @@ Mp4 :: [].{
 	nonzero : U64 -> Model.Opt(U64)
 	nonzero = |n| if (n == 0) Missing else Known(n)
 
+	# Audio
+
+	## The first sound track in a moov box: moov/trak/mdia whose hdlr names
+	## "soun", its mdhd length and the sample entry in minf/stbl/stsd. Err
+	## when the box holds no sound track that can be read.
+	audio : List(U8) -> Try(Model.Mp4Track, [NoSound])
+	audio = |moov| {
+		header = if (Bytes.be32(moov, 0) == 1) Mp4.large_box_header else Mp4.box_header
+		traks = Mp4.only(Mp4.boxes(moov, header, moov.len(), "moov").boxes, "trak")
+		mdias = traks.keep_oks(|trak| Mp4.first_child(moov, trak, "mdia"))
+		mdia = mdias.find_first(|m| Mp4.handler(moov, m) == Mp4.sound_handler) ? |_| NoSound
+		duration = Mp4.media_duration(moov, mdia) ? |_| NoSound
+		stbl = ["minf", "stbl"].fold_try(mdia, |at, kind| Mp4.first_child(moov, at, kind)) ? |_| NoSound
+		stsd = Mp4.first_child(moov, stbl, "stsd") ? |_| NoSound
+		entry = Mp4.boxes(moov, stsd.body + Mp4.stsd_entries_at, stsd.end, "stsd").boxes.first() ? |_| NoSound
+		{ codec, sound } = Mp4.sound_entry(moov, entry)
+		Ok({
+			codec,
+			sample_rate: sound.sample_rate,
+			channels: sound.channels,
+			bits: sound.bits,
+			bytes: Model.opt(Mp4.first_child(moov, stbl, "stsz").map_ok(|stsz| Mp4.sample_bytes(moov, stsz))),
+			duration,
+			encoder: Model.opt(Mp4.texts_of(Mp4.items_of(moov).items, "\u(a9)too").first()),
+		})
+	}
+
+	## The first box of a kind among the children of `parent`.
+	first_child : List(U8), Atom, Str -> Try(Atom, [NotFound])
+	first_child = |b, parent, kind| Mp4.boxes(b, parent.body, parent.end, parent.kind).boxes.find_first(|x| x.kind == kind)
+
+	## The handler type of an hdlr box, which tells a sound track from
+	## others: after its version and flags and a 4-byte predefined field.
+	handler_at : U64
+	handler_at = 8
+
+	sound_handler : Str
+	sound_handler = "soun"
+
+	## The handler type in an mdia box's hdlr, or "" when it has none.
+	handler : List(U8), Atom -> Str
+	handler = |b, mdia| match Mp4.first_child(b, mdia, "hdlr") {
+		Ok(hdlr) => Mp4.kind_at(b, hdlr.body + Mp4.handler_at)
+		Err(_) => ""
+	}
+
+	## An mdhd box's time scale and duration (ISO 14496-12 section 8.4.2):
+	## after the version and flags, version 1 has 64-bit creation and
+	## modification times and duration, version 0 32-bit ones.
+	media_duration : List(U8), Atom -> Try(Model.Duration, [NoDuration])
+	media_duration = |b, mdia| {
+		mdhd = Mp4.first_child(b, mdia, "mdhd") ? |_| NoDuration
+		at = mdhd.body + Mp4.full_box_len
+		(scale, units) =
+			if (Bytes.byte(b, mdhd.body) == 1)
+				(Bytes.be32(b, at + 16), Bytes.be64(b, at + 20))
+			else
+				(Bytes.be32(b, at + 8), Bytes.be32(b, at + 12))
+		Model.Duration.from(units, scale).map_err(|_| NoDuration)
+	}
+
+	## Where an stsd box's first sample entry starts: after its version,
+	## flags and entry count.
+	stsd_entries_at : U64
+	stsd_entries_at = 8
+
+	## An audio sample entry (ISO 14496-12 section 12.2.3): 6 reserved bytes
+	## and a data reference index, then a version, 6 more bytes, the channel
+	## count, the sample size, 4 bytes and the sample rate in 16.16 fixed
+	## point. QuickTime's version 1 adds 16 bytes before the child boxes,
+	## version 2 36.
+	entry_version_at : U64
+	entry_version_at = 8
+
+	entry_channels_at : U64
+	entry_channels_at = 16
+
+	entry_rate_at : U64
+	entry_rate_at = 24
+
+	entry_children_at : U64
+	entry_children_at = 28
+
+	## The codec of one sample entry, and its sample rate, channels and bits
+	## per sample. ALAC's own config box gives the numbers its sample entry
+	## can't hold, such as a rate over 65535; an mp4a entry holds MP3 when
+	## its esds box says so, else AAC.
+	sound_entry : List(U8), Atom -> { codec : Model.Mp4Codec, sound : Sound }
+	sound_entry = |b, entry| {
+		children_at = entry.body + Mp4.entry_children_at + match Bytes.be16(b, entry.body + Mp4.entry_version_at) {
+			1 => 16
+			2 => 36
+			_ => 0
+		}
+		inner = { ..entry, body: children_at }
+		plain = { channels: Bytes.be16(b, entry.body + Mp4.entry_channels_at), sample_rate: Bytes.be32(b, entry.body + Mp4.entry_rate_at) // 65536, bits: Missing }
+		match entry.kind {
+			"alac" => {
+				sound = Mp4.first_child(b, inner, "alac").map_ok(|config| Mp4.alac_config(b, config)) ?? plain
+				{ codec: Alac, sound }
+			}
+			"mp4a" => {
+				codec = match Mp4.first_child(b, inner, "esds").map_ok(|esds| Mp4.object_type(b, esds)) {
+					Ok(Known(t)) if Mp4.mp3_objects.contains(t) => Mp3
+					_ => Aac
+				}
+				{ codec, sound: plain }
+			}
+			_ => { codec: OtherCodec(entry.kind), sound: plain }
+		}
+	}
+
+	## An ALAC config box: after its version and flags, a 4-byte frame
+	## length, a version byte, the bit depth, three tuning bytes, the
+	## channel count, 2 + 4 + 4 bytes and the sample rate.
+	alac_config : List(U8), Atom -> Sound
+	alac_config = |b, config| {
+		at = config.body + Mp4.full_box_len
+		{ bits: Known(Bytes.byte(b, at + 5).to_u64()), channels: Bytes.byte(b, at + 9).to_u64(), sample_rate: Bytes.be32(b, at + 20) }
+	}
+
+	## The object types an MP4 decoder config gives MPEG-1 and MPEG-2 audio,
+	## that is MP3 (ISO 14496-1, objectTypeIndication).
+	mp3_objects : List(U64)
+	mp3_objects = [0x69, 0x6B]
+
+	## The descriptor tags in an esds box (ISO 14496-1 section 7.2): the ES
+	## descriptor, which holds the decoder config.
+	es_descriptor : U8
+	es_descriptor = 0x03
+
+	decoder_config : U8
+	decoder_config = 0x04
+
+	## The ES descriptor's flags: a dependent stream's ID, a URL and an OCR
+	## stream's ID follow when set.
+	es_bits : { depends : U8, url : U8, ocr : U8 }
+	es_bits = { depends: 0x80, url: 0x40, ocr: 0x20 }
+
+	## The object type of the decoder config in an esds box, Missing when
+	## the descriptors aren't where they belong. The ES descriptor holds a
+	## 2-byte ES ID and a flags byte, then the fields its flags call for.
+	object_type : List(U8), Atom -> Model.Opt(U64)
+	object_type = |b, esds| {
+		es = Mp4.descriptor(b, esds.body + Mp4.full_box_len)
+		if Bytes.byte(b, es.tag_at) != Mp4.es_descriptor return Missing
+		flags = Bytes.byte(b, es.body + 2)
+		after_flags = es.body + 3
+		set = |bit| U8.bitwise_and(flags, bit) != 0
+		depends_len = if (set(Mp4.es_bits.depends)) 2 else 0
+		url_len = if (set(Mp4.es_bits.url)) 1 + Bytes.byte(b, after_flags + depends_len).to_u64() else 0
+		ocr_len = if (set(Mp4.es_bits.ocr)) 2 else 0
+		config = Mp4.descriptor(b, after_flags + depends_len + url_len + ocr_len)
+		if Bytes.byte(b, config.tag_at) != Mp4.decoder_config return Missing
+		Known(Bytes.byte(b, config.body).to_u64())
+	}
+
+	## The most bytes a descriptor's length takes: 7 bits each, the top bit
+	## set on all but the last.
+	max_length_bytes : U64
+	max_length_bytes = 4
+
+	## Where a descriptor's tag sits and where its body starts, past its
+	## length.
+	descriptor : List(U8), U64 -> { tag_at : U64, body : U64 }
+	descriptor = |b, at| {
+		var $pos = at + 1
+		while $pos < at + 1 + Mp4.max_length_bytes and Bytes.byte(b, $pos) >= Bytes.high_bit {
+			$pos = $pos + 1
+		}
+		{ tag_at: at, body: $pos + 1 }
+	}
+
+	## The bytes of a track's samples, from its stsz box (ISO 14496-12
+	## section 8.7.3): after the version and flags, the size every sample
+	## has, or 0 when each has its own, then the sample count, then each
+	## sample's size when they differ.
+	sample_bytes : List(U8), Atom -> U64
+	sample_bytes = |b, stsz| {
+		at = stsz.body + Mp4.full_box_len
+		size = Bytes.be32(b, at)
+		count = Bytes.be32(b, at + 4)
+		if size != 0 return size * count
+		sizes_at = at + 8
+		# Whole entries only, as many as the box holds.
+		sizes = b.sublist({ start: sizes_at, len: U64.min(count, Bytes.sat_sub(stsz.end, sizes_at) // 4) * 4 })
+		sizes.chunks_of(4).map(|entry| Bytes.be32(entry, 0)).sum()
+	}
+
 	# Bytes
 }
 
 
 Atom : { kind : Str, start : U64, body : U64, end : U64 }
+
+## The numbers of a sound sample entry.
+Sound : { sample_rate : U64, channels : U64, bits : Model.Opt(U64) }
 
 ## One ilst item: where its box starts in the moov region and its size,
 ## header included. `contents` names the boxes in it other than data, mean

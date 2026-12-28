@@ -1,0 +1,557 @@
+## Reads the start of an MPEG audio stream: the first frame's header, and
+## what an info frame (Xing, Info or VBRI) and a LAME tag in it say.
+##
+## The bytes are the first few kilobytes after the tags at the start of a
+## file. Junk may come before the first frame, so a frame counts only when
+## its header is fully valid and the next frame's header follows where it
+## ends. Every read is bounds-checked.
+
+import Bytes
+import Model
+
+Mpeg :: [].{
+
+	## The length of a frame header (ISO 11172-3 section 2.4.1.3).
+	header_len : U64
+	header_len = 4
+
+	## Where a header field sits in its byte: how far to shift it down, and
+	## the mask that keeps it once shifted. The version and layer are in
+	## byte 1, the bit rate index, sample rate index and padding bit in byte
+	## 2, the channel mode and emphasis in byte 3.
+	Bits : { shift : U8, mask : U8 }
+
+	version_bits : Bits
+	version_bits = { shift: 3, mask: 3 }
+
+	layer_bits : Bits
+	layer_bits = { shift: 1, mask: 3 }
+
+	bitrate_bits : Bits
+	bitrate_bits = { shift: 4, mask: 15 }
+
+	rate_bits : Bits
+	rate_bits = { shift: 2, mask: 3 }
+
+	padding_bits : Bits
+	padding_bits = { shift: 1, mask: 1 }
+
+	mode_bits : Bits
+	mode_bits = { shift: 6, mask: 3 }
+
+	emphasis_bits : Bits
+	emphasis_bits = { shift: 0, mask: 3 }
+
+	## The value of a header field in its byte.
+	field : U8, Bits -> U8
+	field = |x, { shift, mask }| U8.bitwise_and(U8.shr_zf_wrap(x, shift), mask)
+
+	## The reserved values: no bit rate index may be 15 (index 0 is a free
+	## format stream, whose frame lengths no header gives, so it isn't read
+	## either), no sample rate index 3, no emphasis 2.
+	bad_bitrate : U8
+	bad_bitrate = 15
+
+	bad_rate : U8
+	bad_rate = 3
+
+	bad_emphasis : U8
+	bad_emphasis = 2
+
+	## Bit rates in kbps by index 1 to 14: MPEG-1 layers I, II and III
+	## (ISO 11172-3 table 3-B.2), then MPEG-2 and 2.5 layer I, and layers II
+	## and III (ISO 13818-3 table B.1).
+	mpeg1_kbps : List(List(U64))
+	mpeg1_kbps = [
+		[32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448],
+		[32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384],
+		[32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320],
+	]
+
+	mpeg2_kbps : List(List(U64))
+	mpeg2_kbps = [
+		[32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256],
+		[8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
+		[8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
+	]
+
+	## Sample rates by index 0 to 2: MPEG-1's, halved for MPEG-2 and
+	## quartered for MPEG-2.5.
+	mpeg1_rates : List(U64)
+	mpeg1_rates = [44100, 48000, 32000]
+
+	## The frame header at `i`, when every field in it holds an allowed value.
+	header : List(U8), U64 -> Try(Model.MpegHeader, [NotHeader])
+	header = |b, i| {
+		second = Bytes.byte(b, i + 1)
+		third = Bytes.byte(b, i + 2)
+		fourth = Bytes.byte(b, i + 3)
+		if i + Mpeg.header_len > b.len() or !Bytes.is_frame_sync(Bytes.byte(b, i), second) return Err(NotHeader)
+		version = match Mpeg.field(second, Mpeg.version_bits) {
+			0 => Mpeg25
+			2 => Mpeg2
+			3 => Mpeg1
+			_ => return Err(NotHeader)
+		}
+		layer = match Mpeg.field(second, Mpeg.layer_bits) {
+			1 => Layer3
+			2 => Layer2
+			3 => Layer1
+			_ => return Err(NotHeader)
+		}
+		index = Mpeg.field(third, Mpeg.bitrate_bits)
+		rate_index = Mpeg.field(third, Mpeg.rate_bits)
+		if index == 0 or index == Mpeg.bad_bitrate or rate_index == Mpeg.bad_rate or Mpeg.field(fourth, Mpeg.emphasis_bits) == Mpeg.bad_emphasis return Err(NotHeader)
+		table = if (version == Mpeg1) Mpeg.mpeg1_kbps else Mpeg.mpeg2_kbps
+		layer_row = match layer {
+			Layer1 => 0
+			Layer2 => 1
+			Layer3 => 2
+		}
+		listed = table.get(layer_row).map_ok(|row| row.get((index - 1).to_u64()) ?? 0) ?? 0
+		base_rate = Mpeg.mpeg1_rates.get(rate_index.to_u64()) ?? 0
+		sample_rate = match version {
+			Mpeg1 => base_rate
+			Mpeg2 => base_rate // 2
+			Mpeg25 => base_rate // 4
+		}
+		mode = match Mpeg.field(fourth, Mpeg.mode_bits) {
+			0 => Stereo
+			1 => JointStereo
+			2 => DualChannel
+			_ => Mono
+		}
+		Ok({ version, layer, kbps: listed, sample_rate, padded: Mpeg.field(third, Mpeg.padding_bits) == 1, mode })
+	}
+
+	## The samples per channel one frame holds.
+	samples_per_frame : Model.MpegHeader -> U64
+	samples_per_frame = |h| match (h.layer, h.version) {
+		(Layer1, _) => 384
+		(Layer2, _) | (Layer3, Mpeg1) => 1152
+		(Layer3, _) => 576
+	}
+
+	## How many bytes the frame takes, header included. A layer I frame is
+	## counted in 4-byte slots, so its padding adds 4.
+	frame_len : Model.MpegHeader -> U64
+	frame_len = |h| {
+		pad = if (h.padded) 1 else 0
+		bits_per_second = h.kbps * 1000
+		match h.layer {
+			Layer1 => (12 * bits_per_second // h.sample_rate + pad) * 4
+			_ => Mpeg.samples_per_frame(h) // 8 * bits_per_second // h.sample_rate + pad
+		}
+	}
+
+	## Whether two headers belong to one stream.
+	same_stream : Model.MpegHeader, Model.MpegHeader -> Bool
+	same_stream = |a, b| a.version == b.version and a.layer == b.layer and a.sample_rate == b.sample_rate
+
+	## The first frame in `b`, and where it starts: a valid header with the
+	## next one of the same stream where its frame ends, or with its frame
+	## ending at the end of `b`, too near it for another header, when
+	## `whole`, `b` being all of the audio.
+	first_frame : List(U8), Bool -> Try({ at : U64, header : Model.MpegHeader }, [NoFrame])
+	first_frame = |b, whole| {
+		var $i = 0
+		while $i + Mpeg.header_len <= b.len() {
+			match Mpeg.header(b, $i) {
+				Ok(h) => {
+					next = $i + Mpeg.frame_len(h)
+					followed = match Mpeg.header(b, next) {
+						Ok(n) => Mpeg.same_stream(h, n)
+						Err(_) => whole and next <= b.len() and b.len() - next < Mpeg.header_len
+					}
+					if followed return Ok({ at: $i, header: h })
+				}
+				Err(_) => {}
+			}
+			$i = $i + 1
+		}
+		Err(NoFrame)
+	}
+
+	## The bit rates of the frames laid end to end in `b` from `at`, as far
+	## as their headers are valid.
+	bit_rates : List(U8), U64 -> List(U64)
+	bit_rates = |b, at| {
+		var $pos = at
+		var $out = []
+		while $pos + Mpeg.header_len <= b.len() {
+			match Mpeg.header(b, $pos) {
+				Ok(h) => {
+					$out = $out.append(h.kbps)
+					$pos = $pos + Mpeg.frame_len(h)
+				}
+				Err(_) => break
+			}
+		}
+		$out
+	}
+
+	# Info frames
+
+	## Where a layer III frame's data starts past its header: the side
+	## information takes 32 bytes in an MPEG-1 frame, 17 in mono, and 17 or
+	## 9 in MPEG-2 and 2.5. A Xing or Info frame starts its tag there.
+	side_info_len : Model.MpegHeader -> U64
+	side_info_len = |h| match (h.version, h.mode) {
+		(Mpeg1, Mono) => 17
+		(Mpeg1, _) => 32
+		(_, Mono) => 9
+		_ => 17
+	}
+
+	## A VBRI tag sits at a fixed place, 32 bytes past the header.
+	vbri_at : U64
+	vbri_at = 36
+
+	## The Xing tag's flags: which of the frame count, byte count, seek
+	## table and quality follow it, in that order, and their lengths.
+	xing_bits : { frames : U64, bytes : U64, toc : U64, quality : U64 }
+	xing_bits = { frames: 1, bytes: 2, toc: 4, quality: 8 }
+
+	toc_len : U64
+	toc_len = 100
+
+	## What an info frame says: its kind, the frames after it and the bytes
+	## of the stream it counts (the info frame included) when it gives them,
+	## and from a LAME tag after it the encoder and the encoder delay and
+	## padding.
+	Info : { kind : Model.InfoFrame, frames : Model.Opt(U64), bytes : Model.Opt(U64), encoder : Model.Opt(Str), gap : Model.Opt(Model.Gap) }
+
+	## The info frame starting at `at`, which holds `h`.
+	info : List(U8), U64, Model.MpegHeader -> Try(Info, [NoInfo])
+	info = |b, at, h| {
+		xing_pos = at + Mpeg.header_len + Mpeg.side_info_len(h)
+		vbri_pos = at + Mpeg.vbri_at
+		tag = |pos| b.sublist({ start: pos, len: 4 })
+		match (h.layer, tag(xing_pos), tag(vbri_pos)) {
+			(Layer3, ['X', 'i', 'n', 'g'], _) => Ok(Mpeg.xing(b, at, xing_pos, Xing))
+			(Layer3, ['I', 'n', 'f', 'o'], _) => Ok(Mpeg.xing(b, at, xing_pos, Info))
+			# After the tag: a 2-byte version, delay and quality, then the byte
+			# and frame counts.
+			(_, _, ['V', 'B', 'R', 'I']) => Ok({ kind: Vbri, bytes: Known(Bytes.be32(b, vbri_pos + 10)), frames: Known(Bytes.be32(b, vbri_pos + 14)), encoder: Missing, gap: Missing })
+			_ => Err(NoInfo)
+		}
+	}
+
+	## A Xing or Info tag at `xing` in the frame at `at`: a flags word, then
+	## the fields it flags, then maybe a LAME tag.
+	xing : List(U8), U64, U64, Model.InfoFrame -> Info
+	xing = |b, at, pos, kind| {
+		flags = Bytes.be32(b, pos + 4)
+		flagged = |bit| U64.bitwise_and(flags, bit) != 0
+		fields = pos + 8
+		frames_len = if (flagged(Mpeg.xing_bits.frames)) 4 else 0
+		bytes_len = if (flagged(Mpeg.xing_bits.bytes)) 4 else 0
+		toc_bytes = if (flagged(Mpeg.xing_bits.toc)) Mpeg.toc_len else 0
+		quality_len = if (flagged(Mpeg.xing_bits.quality)) 4 else 0
+		tag = Mpeg.lame(b, at, fields + frames_len + bytes_len + toc_bytes + quality_len)
+		{
+			kind,
+			frames: if (flagged(Mpeg.xing_bits.frames)) Known(Bytes.be32(b, fields)) else Missing,
+			bytes: if (flagged(Mpeg.xing_bits.bytes)) Known(Bytes.be32(b, fields + frames_len)) else Missing,
+			encoder: tag.encoder,
+			gap: tag.gap,
+		}
+	}
+
+	## A LAME tag: the encoder in 9 characters, then 26 bytes of settings,
+	## the encoder delay and padding among them, then a CRC-16 of the frame
+	## up to it.
+	encoder_len : U64
+	encoder_len = 9
+
+	gap_at : U64
+	gap_at = 21
+
+	tag_crc_at : U64
+	tag_crc_at = 34
+
+	## The encoder a LAME tag at `pos` names, when its text is a name: it
+	## starts with a letter and is printable, NUL bytes and trailing spaces
+	## dropped. Writers other than LAME put their own name there (iTunes, or
+	## ffmpeg's Lavc and Lavf). The delay and padding are read only when
+	## the tag's CRC holds.
+	lame : List(U8), U64, U64 -> { encoder : Model.Opt(Str), gap : Model.Opt(Model.Gap) }
+	lame = |b, at, pos| {
+		name = b.sublist({ start: pos, len: Mpeg.encoder_len }).drop_if(|x| x == 0)
+		trimmed = Str.from_utf8_lossy(name).trim()
+		named = match name {
+			[first, ..] if (Bytes.is_upper(first) or (first >= 'a' and first <= 'z')) and name.all(Bytes.is_printable) => Known(trimmed)
+			_ => Missing
+		}
+		crc_at = pos + Mpeg.tag_crc_at
+		gap =
+			if (named != Missing and crc_at + 2 <= b.len() and Mpeg.crc16(b.sublist({ start: at, len: crc_at - at })) == Bytes.be16(b, crc_at))
+				Known({ delay: Bytes.be24(b, pos + Mpeg.gap_at) // 4096, padding: Bytes.be24(b, pos + Mpeg.gap_at) % 4096 })
+			else
+				Missing
+		{ encoder: named, gap }
+	}
+
+	## CRC-16 as the LAME tag uses it: polynomial 0x8005, bits reflected
+	## (0xA001), starting from 0.
+	crc16 : List(U8) -> U64
+	crc16 = |d|
+		d.fold(
+			0,
+			|crc, x| [0, 1, 2, 3, 4, 5, 6, 7].fold(
+				U64.bitwise_xor(crc, x.to_u64()),
+				|c, _| if (U64.bitwise_and(c, 1) == 1) U64.bitwise_xor(U64.shr_zf_wrap(c, 1), 0xA001) else U64.shr_zf_wrap(c, 1),
+			),
+		)
+
+	# Streams
+
+	## How many more bytes than its info frame counts a stream must hold
+	## before it is taken as running past it: 1% of the count, at least 64
+	## KB. Taggers and writers leave a few kilobytes off either way.
+	past_margin : U64 -> U64
+	past_margin = |counted| U64.max(65536, counted // 100)
+
+	## The stream whose first bytes are `b`, from `audio` bytes of audio.
+	## The bytes before the first frame aren't audio.
+	stream : U64, List(U8) -> Try(Model.MpegStream, [NoFrame])
+	stream = |audio, b| {
+		{ at, header: first } = Mpeg.first_frame(b, audio <= b.len())?
+		bytes = Bytes.sat_sub(audio, at)
+		sized = |encoder| {
+			rates = Mpeg.bit_rates(b, at)
+			{ header: first, encoder, length: Sized({ bytes, vbr: rates.any(|r| r != first.kbps) }) }
+		}
+		match Mpeg.info(b, at, first) {
+			# An info frame counting no frames, as some broken writers leave, says
+			# nothing about the length.
+			Ok({ kind, frames: Known(frames), bytes: counted_bytes, encoder, gap }) if frames > 0 => {
+				counted = match counted_bytes {
+					Known(n) => n
+					Missing => bytes
+				}
+				if bytes > counted + Mpeg.past_margin(counted) return Ok({ header: first, encoder, length: PastInfo({ bytes, info: kind, frames, counted }) })
+				Ok({ header: first, encoder, length: Counted({ info: kind, frames, bytes: counted, gap }) })
+			}
+			Ok({ encoder, .. }) => Ok(sized(encoder))
+			Err(_) => Ok(sized(Missing))
+		}
+	}
+
+	## The length of a stream, from the frames its info frame counts less
+	## the encoder delay and padding, or else from its size and bit rate.
+	duration : Model.MpegStream -> Try(Model.Duration, [NoScale])
+	duration = |s| {
+		h = s.header
+		match s.length {
+			Counted({ frames, gap, .. }) => {
+				samples = frames * Mpeg.samples_per_frame(h)
+				trimmed = match gap {
+					Known({ delay, padding }) => Bytes.sat_sub(samples, delay + padding)
+					Missing => samples
+				}
+				Model.Duration.from(trimmed, h.sample_rate)
+			}
+			Sized({ bytes, .. }) => Model.Duration.from(bytes * 8, h.kbps * 1000)
+			# The info frame's average bit rate, in bits per second; its frames
+			# are more than 0 in a PastInfo length.
+			PastInfo({ bytes, frames, counted, .. }) => Model.Duration.from(bytes * 8, counted * 8 * h.sample_rate // (frames * Mpeg.samples_per_frame(h)))
+		}
+	}
+
+	## The bit rate in kbps: the header's in a constant bit rate stream,
+	## else the average its info frame gives, or the first frame's.
+	kbps : Model.MpegStream -> U64
+	kbps = |s| {
+		h = s.header
+		average = |frames, counted| match Model.Duration.from(frames * Mpeg.samples_per_frame(h), h.sample_rate).map_ok(|d| Model.Duration.kbps(d, counted)) {
+			Ok(Known(n)) => n
+			_ => h.kbps
+		}
+		match s.length {
+			Counted({ info: Info, .. }) | PastInfo({ info: Info, .. }) | Sized(_) => h.kbps
+			Counted({ frames, bytes, .. }) => average(frames, bytes)
+			PastInfo({ frames, counted, .. }) => average(frames, counted)
+		}
+	}
+
+	## Whether the bit rate varies: an info frame says so by its kind (LAME
+	## names it Info in a constant bit rate stream), a stream without one by
+	## its first frames.
+	vbr : Model.MpegStream -> Bool
+	vbr = |s| match s.length {
+		Counted({ info: kind, .. }) | PastInfo({ info: kind, .. }) => kind != Info
+		Sized({ vbr: varies, .. }) => varies
+	}
+}
+
+## A frame header: MPEG-1 layer III, 128 kbps, 44.1 kHz, joint stereo.
+header_128 : List(U8)
+header_128 = [0xFF, 0xFB, 0x90, 0x40]
+
+## `n` frames of that header, each 417 bytes.
+frames_128 : U64 -> List(U8)
+frames_128 = |n| List.repeat(header_128.concat(List.repeat(0, 413)), n).join()
+
+be32_bytes : U64 -> List(U8)
+be32_bytes = |n| [n // 16777216, (n // 65536) % 256, (n // 256) % 256, n % 256].map(|x| x.to_u8_wrap())
+
+## The start of a 128 kbps frame, padded to the frame's length.
+to_frame : List(U8) -> List(U8)
+to_frame = |start| start.concat(List.repeat(0, Bytes.sat_sub(417, start.len())))
+
+## A frame's header and side information followed by a tag, padded to the
+## frame's length.
+info_frame : List(U8), U64, List(U8) -> List(U8)
+info_frame = |head, side, tag| to_frame(head.concat(List.repeat(0, side)).concat(tag))
+
+## A LAME tag naming `encoder`, with a delay of 576 and padding of 1000,
+## and its CRC over the frame so far.
+with_lame : List(U8), Str -> List(U8)
+with_lame = |before, encoder| {
+	name = encoder.to_utf8().concat(List.repeat(' ', 9)).take_first(9)
+	# 12 bits of delay (576 = 0x240), 12 of padding (1000 = 0x3E8).
+	settings = List.repeat(0, 12).concat([0x24, 0x03, 0xE8]).concat(List.repeat(0, 10))
+	upto = before.concat(name).concat(settings)
+	crc = Mpeg.crc16(upto)
+	upto.concat([(crc // 256).to_u8_wrap(), (crc % 256).to_u8_wrap()])
+}
+
+# Headers: reserved fields are refused; frame lengths follow the layer and version.
+expect {
+	h = Mpeg.header(header_128, 0)
+	h == Ok({ version: Mpeg1, layer: Layer3, kbps: 128, sample_rate: 44100, padded: False, mode: JointStereo })
+		and h.map_ok(Mpeg.frame_len) == Ok(417)
+		and Mpeg.header([0xFF, 0xFB, 0xF0, 0x40], 0).is_err()
+		and Mpeg.header([0xFF, 0xFB, 0x9C, 0x40], 0).is_err()
+		and Mpeg.header([0xFF, 0xFB, 0x90, 0x42], 0).is_err()
+		and Mpeg.header([0xFF, 0xF9, 0x90, 0x40], 0).is_err()
+		and Mpeg.header([0xFF, 0xFB, 0x00, 0x40], 0).is_err()
+}
+
+# MPEG-2 and MPEG-2.5 layer III halve the samples per frame and the rates.
+expect {
+	v2 = Mpeg.header([0xFF, 0xF3, 0x84, 0xC0], 0)
+	v25 = Mpeg.header([0xFF, 0xE3, 0x84, 0xC0], 0)
+	v2 == Ok({ version: Mpeg2, layer: Layer3, kbps: 64, sample_rate: 24000, padded: False, mode: Mono })
+		and v2.map_ok(Mpeg.frame_len) == Ok(192)
+		and v2.map_ok(Mpeg.samples_per_frame) == Ok(576)
+		and v25.map_ok(|h| h.sample_rate) == Ok(12000)
+		and v25.map_ok(Mpeg.frame_len) == Ok(384)
+}
+
+# A frame counts only when the next header follows it: a stray sync in junk
+# before the audio is skipped.
+expect {
+	junk = [0, 0xFF, 0xFB, 0x90, 0x40, 0, 0]
+	b = junk.concat(frames_128(3))
+	Mpeg.first_frame(b, False).map_ok(|f| f.at) == Ok(junk.len())
+		and Mpeg.first_frame(junk, False).is_err()
+}
+
+# Constant bit rate frames with no info frame: the length comes from the size.
+expect {
+	audio = frames_128(100)
+	s = Mpeg.stream(audio.len(), audio)
+	s.map_ok(|x| x.length) == Ok(Sized({ bytes: 41700, vbr: False }))
+		and s.map_ok(Mpeg.kbps) == Ok(128)
+		and s.map_ok(|x| x.header.mode) == Ok(JointStereo)
+		and s.map_ok(|x| Mpeg.duration(x).map_ok(Model.Duration.millis)) == Ok(Ok(2606))
+}
+
+# Frames whose bit rates differ, with no info frame, are variable.
+expect {
+	other = [0xFF, 0xFB, 0xA0, 0x40].concat(List.repeat(0, 518))
+	audio = frames_128(2).concat(other).concat(frames_128(2))
+	Mpeg.stream(audio.len(), audio).map_ok(Mpeg.vbr) == Ok(True)
+}
+
+# A Xing frame with a LAME tag: frames and bytes from it, the delay and
+# padding taken off the length, the average bit rate from the byte count.
+expect {
+	xing = "Xing".to_utf8().concat(be32_bytes(15)).concat(be32_bytes(1000)).concat(be32_bytes(4_000_000)).concat(List.repeat(0, 104))
+	b = to_frame(with_lame(header_128.concat(List.repeat(0, 32)).concat(xing), "LAME3.100")).concat(frames_128(4))
+	s = Mpeg.stream(4_000_000, b)
+	s.map_ok(|x| x.length) == Ok(Counted({ info: Xing, frames: 1000, bytes: 4_000_000, gap: Known({ delay: 576, padding: 1000 }) }))
+		and s.map_ok(|x| x.encoder) == Ok(Known("LAME3.100"))
+		and s.map_ok(|x| Mpeg.duration(x).map_ok(Model.Duration.millis)) == Ok(Ok(26087))
+		and s.map_ok(Mpeg.kbps) == Ok(1225)
+		and s.map_ok(Mpeg.vbr) == Ok(True)
+}
+
+# An info frame that counts no frames gives no length: the size does.
+expect {
+	tag = "Info".to_utf8().concat(be32_bytes(1)).concat(be32_bytes(0))
+	b = info_frame(header_128, 32, tag).concat(frames_128(3))
+	s = Mpeg.stream(b.len(), b)
+	s.map_ok(|x| x.length) == Ok(Sized({ bytes: b.len(), vbr: False }))
+}
+
+# A LAME tag whose CRC doesn't hold still names the encoder, but its delay
+# and padding aren't trusted.
+expect {
+	tag = with_lame([], "LAME3.99r")
+	broken = tag.drop_last(1).append(0)
+	Mpeg.lame(tag, 0, 0) == { encoder: Known("LAME3.99r"), gap: Known({ delay: 576, padding: 1000 }) }
+		and Mpeg.lame(broken, 0, 0) == { encoder: Known("LAME3.99r"), gap: Missing }
+		and Mpeg.lame([0xFF, 0xFB, 0x60, 0x6C, 0, 0, 0, 0, 0], 0, 0).encoder == Missing
+}
+
+# An Info frame is LAME's name for a constant bit rate stream's info frame.
+expect {
+	tag = "Info".to_utf8().concat(be32_bytes(1)).concat(be32_bytes(500))
+	b = info_frame(header_128, 32, tag).concat(frames_128(3))
+	s = Mpeg.stream(b.len(), b)
+	s.map_ok(|x| x.length) == Ok(Counted({ info: Info, frames: 500, bytes: b.len(), gap: Missing }))
+		and s.map_ok(Mpeg.vbr) == Ok(False)
+		and s.map_ok(Mpeg.kbps) == Ok(128)
+		and s.map_ok(|x| Mpeg.duration(x).map_ok(Model.Duration.millis)) == Ok(Ok(13061))
+}
+
+# A VBRI tag sits 32 bytes past the header, in any layer or version.
+expect {
+	vbri = "VBRI".to_utf8().concat([0, 1, 0, 0, 0, 0]).concat(be32_bytes(2_000_000)).concat(be32_bytes(800))
+	b = info_frame(header_128, 32, vbri).concat(frames_128(3))
+	Mpeg.stream(2_000_000, b).map_ok(|x| x.length) == Ok(Counted({ info: Vbri, frames: 800, bytes: 2_000_000, gap: Missing }))
+}
+
+# Mono MPEG-2 puts the Xing tag 9 bytes past the header.
+expect {
+	head = [0xFF, 0xF3, 0x84, 0xC0]
+	frame = |tag| {
+		start = head.concat(List.repeat(0, 9)).concat(tag)
+		start.concat(List.repeat(0, Bytes.sat_sub(192, start.len())))
+	}
+	b = frame("Xing".to_utf8().concat(be32_bytes(1)).concat(be32_bytes(250))).concat(List.repeat(frame([]), 3).join())
+	s = Mpeg.stream(b.len(), b)
+	s.map_ok(|x| x.length) == Ok(Counted({ info: Xing, frames: 250, bytes: b.len(), gap: Missing }))
+		and s.map_ok(|x| Mpeg.duration(x).map_ok(Model.Duration.millis)) == Ok(Ok(6000))
+}
+
+# Audio well past what the info frame counts, as when two files are joined,
+# is estimated from its size at the info frame's average bit rate.
+expect {
+	tag = "Info".to_utf8().concat(be32_bytes(3)).concat(be32_bytes(1000)).concat(be32_bytes(417_000))
+	b = info_frame(header_128, 32, tag).concat(frames_128(3))
+	s = Mpeg.stream(834_000, b)
+	s.map_ok(|x| x.length) == Ok(PastInfo({ bytes: 834_000, info: Info, frames: 1000, counted: 417_000 }))
+		and s.map_ok(|x| Mpeg.duration(x).map_ok(Model.Duration.millis)) == Ok(Ok(52245))
+}
+
+# A few kilobytes more than the count is within the margin.
+expect {
+	tag = "Info".to_utf8().concat(be32_bytes(3)).concat(be32_bytes(1000)).concat(be32_bytes(417_000))
+	b = info_frame(header_128, 32, tag).concat(frames_128(3))
+	Mpeg.stream(430_000, b).map_ok(|x| x.length) == Ok(Counted({ info: Info, frames: 1000, bytes: 417_000, gap: Missing }))
+}
+
+# Counts as large as the fields hold don't overflow: the length is left out
+# when no bit rate comes from them.
+expect {
+	tag = "Xing".to_utf8().concat(be32_bytes(3)).concat(be32_bytes(0xFFFFFFFF)).concat(be32_bytes(1))
+	b = info_frame(header_128, 32, tag).concat(frames_128(3))
+	s = Mpeg.stream(0xFFFFFFFFFF, b)
+	s.map_ok(|x| x.length) == Ok(PastInfo({ bytes: 0xFFFFFFFFFF, info: Xing, frames: 0xFFFFFFFF, counted: 1 }))
+		and s.map_ok(|x| Mpeg.duration(x).is_err()) == Ok(True)
+		and s.map_ok(Mpeg.kbps) == Ok(0)
+}

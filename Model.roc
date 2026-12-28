@@ -829,6 +829,93 @@ Model :: [].{
 	unknown : List(U8), Str -> Tag
 	unknown = |bytes, why| { kind: Unknown, size: bytes.len(), flags: [], warnings: [why], frames: [], clean: Model.empty_clean }
 
+	# Audio: what a file's sound is, beside its tags.
+
+	## A file's audio, by where its numbers come from: an MPEG stream's
+	## frames, MPEG streams laid end to end with tags between them (two or
+	## more, in order), the sound track of an MP4 file, or a FLAC stream.
+	Audio : [
+		Mpeg(MpegStream),
+		Joined({ first : MpegStream, second : MpegStream, rest : List(MpegStream) }),
+		Mp4Track(Mp4Track),
+		FlacStream(FlacStream),
+	]
+
+	## The MPEG audio versions: MPEG-1 (ISO 11172-3), MPEG-2 (ISO 13818-3)
+	## and MPEG-2.5, an unofficial extension to lower sample rates.
+	MpegVersion : [Mpeg1, Mpeg2, Mpeg25]
+
+	MpegLayer : [Layer1, Layer2, Layer3]
+
+	ChannelMode : [Stereo, JointStereo, DualChannel, Mono]
+
+	## An MPEG audio frame header whose every field holds an allowed value.
+	## The bit rate is in kbps.
+	MpegHeader : { version : MpegVersion, layer : MpegLayer, kbps : U64, sample_rate : U64, padded : Bool, mode : ChannelMode }
+
+	## One MPEG stream: its first audio frame's header, the encoder its info
+	## frame names, and how long it is.
+	MpegStream : { header : MpegHeader, encoder : Opt(Str), length : MpegLength }
+
+	## How an MPEG stream's length is known. `Counted` takes the frames and
+	## bytes its info frame counts, and the encoder delay and padding when a
+	## LAME tag gives them; `bytes` comes from the audio's size when the info
+	## frame leaves it out. `Sized` has no info frame: the audio's bytes from
+	## the first frame, and whether the first frames' bit rates differ.
+	## `PastInfo` has an info frame that counts clearly fewer bytes than the
+	## audio holds, as when two files are joined: the audio's bytes, and what
+	## the info frame counts.
+	MpegLength : [
+		Counted({ info : InfoFrame, frames : U64, bytes : U64, gap : Opt(Gap) }),
+		Sized({ bytes : U64, vbr : Bool }),
+		PastInfo({ bytes : U64, info : InfoFrame, frames : U64, counted : U64 }),
+	]
+
+	## The kinds of info frame: Xing (variable bit rate), Info (LAME's name
+	## for it in a constant bit rate stream), and Fraunhofer's VBRI.
+	InfoFrame : [Xing, Info, Vbri]
+
+	## The samples an encoder added before and after the audio, which a
+	## gapless player skips.
+	Gap : { delay : U64, padding : U64 }
+
+	## The sound track of an MP4 file: its codec, from the sample entry;
+	## sample rate, channels and, for ALAC, bits per sample; the bytes of its
+	## samples, when its sample size table gives them; its length in the
+	## track's time units; and the encoding tool the tags name.
+	Mp4Track : { codec : Mp4Codec, sample_rate : U64, channels : U64, bits : Opt(U64), bytes : Opt(U64), duration : Duration, encoder : Opt(Str) }
+
+	## A codec named by its sample entry, or the entry's four characters.
+	Mp4Codec : [Aac, Alac, Mp3, OtherCodec(Str)]
+
+	## A length in units of 1 / `scale` seconds, `scale` never 0.
+	Duration :: { units : U64, scale : U64 }.{
+		from : U64, U64 -> Try(Duration, [NoScale])
+		from = |units, scale| if (scale == 0) Err(NoScale) else Ok(Duration.{ units, scale })
+
+		## The length in milliseconds, to the nearest.
+		millis : Duration -> U64
+		millis = |Duration.{ units, scale }| ((units.to_u128() * 1000 + scale.to_u128() // 2) // scale.to_u128()).to_u64_wrap()
+
+		## The average bit rate of `bytes` over the length, in kbps to the
+		## nearest; Missing for a length of 0.
+		kbps : Duration, U64 -> Opt(U64)
+		kbps = |Duration.{ units, scale }, bytes| {
+			if units == 0 return Missing
+			bits = bytes.to_u128() * 8 * scale.to_u128()
+			per_second = units.to_u128() * 1000
+			Known(((bits + per_second // 2) // per_second).to_u64_wrap())
+		}
+
+		is_eq : Duration, Duration -> Bool
+		is_eq = |Duration.{ units: a, scale: x }, Duration.{ units: b, scale: y }| a == b and x == y
+	}
+
+	## A FLAC stream, from STREAMINFO: sample rate, channels, bits per
+	## sample and samples per channel when it gives them; the bytes of its
+	## audio frames; and the vendor string, which names the encoder.
+	FlacStream : { sample_rate : U64, channels : U64, bits : U64, samples : Opt(U64), bytes : U64, encoder : Opt(Str) }
+
 }
 
 expect Model.position(Known("3/12")) == Known({ number: Known(3), total: Known(12) })
