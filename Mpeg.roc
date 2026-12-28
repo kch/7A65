@@ -155,22 +155,45 @@ Mpeg :: [].{
 	first_frame = |b, whole| Mpeg.frame_from(b, 0, whole, |_| True)
 
 	## The first frame in `b` at or after `from` whose header `fits`, and
-	## where it starts: a valid header with the next one of the same stream
-	## where its frame ends, or with its frame ending at the end of `b`, too
-	## near it for another header, when `whole`, `b` being all of the audio.
+	## where it starts: a valid header followed by another of its stream
+	## (see `follows`), or an info frame with a frame of its stream after it
+	## (see `after_info`).
 	frame_from : List(U8), U64, Bool, (Model.MpegHeader -> Bool) -> Try({ at : U64, header : Model.MpegHeader }, [NoFrame])
 	frame_from = |b, from, whole, fits| {
 		var $i = from
 		while $i + Mpeg.header_len <= b.len() {
 			match Mpeg.header(b, $i) {
 				Ok(h) if fits(h) => {
-					next = $i + Mpeg.frame_len(h)
-					followed = match Mpeg.header(b, next) {
-						Ok(n) => Mpeg.same_stream(h, n)
-						Err(_) => whole and next <= b.len() and b.len() - next < Mpeg.header_len
-					}
-					if followed return Ok({ at: $i, header: h })
+					if Mpeg.follows(b, $i + Mpeg.frame_len(h), whole, h) return Ok({ at: $i, header: h })
+					if Mpeg.info(b, $i, h).is_ok() and Mpeg.after_info(b, $i, h, whole).is_ok() return Ok({ at: $i, header: h })
 				}
+				_ => {}
+			}
+			$i = $i + 1
+		}
+		Err(NoFrame)
+	}
+
+	## Whether a frame of the stream `h` ends at `next`: the next header of
+	## the stream starts there, or, when `whole`, `b` being all of the
+	## audio, the end of `b` is too near it for another header.
+	follows : List(U8), U64, Bool, Model.MpegHeader -> Bool
+	follows = |b, next, whole, h| match Mpeg.header(b, next) {
+		Ok(n) => Mpeg.same_stream(h, n)
+		Err(_) => whole and next <= b.len() and b.len() - next < Mpeg.header_len
+	}
+
+	## Where the frame after the info frame at `at`, whose header is `h`,
+	## starts: where its header says, or within another frame's length past
+	## it, as Fraunhofer's VBRI frames run longer than their headers say.
+	## The frame found there is followed by another of the stream.
+	after_info : List(U8), U64, Model.MpegHeader, Bool -> Try(U64, [NoFrame])
+	after_info = |b, at, h, whole| {
+		len = Mpeg.frame_len(h)
+		var $i = at + len
+		while $i <= at + 2 * len and $i + Mpeg.header_len <= b.len() {
+			match Mpeg.header(b, $i) {
+				Ok(n) if Mpeg.same_stream(h, n) and Mpeg.follows(b, $i + Mpeg.frame_len(n), whole, n) => return Ok($i)
 				_ => {}
 			}
 			$i = $i + 1
@@ -370,6 +393,9 @@ Mpeg :: [].{
 		}
 		{ at, header: first } = Mpeg.first_frame(searched, audio <= searched.len())?
 		bytes = Bytes.sat_sub(audio, at)
+		# Decoders skip an info frame, which holds no sound, so a walk starts
+		# at the frame after it.
+		sound = Mpeg.after_info(b, at, first, audio <= b.len()) ?? (at + Mpeg.frame_len(first))
 		# With no info frame counting the frames, all of the audio is walked
 		# when the host sent it, from `start`; else its size gives the length.
 		uncounted = |encoder, start| match reach {
@@ -388,17 +414,14 @@ Mpeg :: [].{
 				claim = { info: kind, frames, bytes: counted, gap }
 				if bytes <= counted + Mpeg.past_margin(counted) return Ok({ header: first, encoder, length: Counted(claim) })
 				# Audio clearly past the count is walked when the host sent all of
-				# it, past the info frame, which holds no sound; else its size
-				# gives the length.
+				# it; else its size gives the length.
 				length = match reach {
-					Whole => WalkedPastInfo({ walk: Mpeg.walk(b, at + Mpeg.frame_len(first), first), claim })
+					Whole => WalkedPastInfo({ bytes, walk: Mpeg.walk(b, sound, first), claim })
 					Start => PastInfo({ bytes, claim })
 				}
 				Ok({ header: first, encoder, length })
 			}
-			# Decoders skip an info frame, which holds no sound, so a walk
-			# starts past it.
-			Ok({ encoder, .. }) => Ok(uncounted(encoder, at + Mpeg.frame_len(first)))
+			Ok({ encoder, .. }) => Ok(uncounted(encoder, sound))
 			Err(_) => Ok(uncounted(Missing, at))
 		}
 	}
@@ -433,19 +456,10 @@ Mpeg :: [].{
 
 	## What a stream's info frame counts when the audio runs past it, and
 	## the bytes of audio past the count: all of the audio's bytes from the
-	## first frame less those it counts. A walk covers every byte after the
-	## info frame, as frames, skipped bytes or its tail.
+	## first frame less those it counts.
 	past_info : Model.MpegStream -> Model.Opt({ claim : Model.InfoCount, past : U64 })
 	past_info = |s| match s.length {
-		PastInfo({ bytes, claim }) => Known({ claim, past: Bytes.sat_sub(bytes, claim.bytes) })
-		WalkedPastInfo({ walk: { bytes, skipped, tail, .. }, claim }) => {
-			after = match tail {
-				Clean => 0
-				Junk(n) | Cut(n) => n
-			}
-			spanned = Mpeg.frame_len(s.header) + bytes + skipped + after
-			Known({ claim, past: Bytes.sat_sub(spanned, claim.bytes) })
-		}
+		PastInfo({ bytes, claim }) | WalkedPastInfo({ bytes, claim, .. }) => Known({ claim, past: Bytes.sat_sub(bytes, claim.bytes) })
 		_ => Missing
 	}
 
@@ -614,6 +628,15 @@ expect {
 	Mpeg.stream(2_000_000, b, Start).map_ok(|x| x.length) == Ok(Counted({ info: Vbri, frames: 800, bytes: 2_000_000, gap: Missing }))
 }
 
+# A Fraunhofer VBRI frame runs longer than its header says: it is the first
+# frame all the same, and the next frame is found where it starts.
+expect {
+	vbri = "VBRI".to_utf8().concat([0, 1, 0, 0, 0, 0]).concat(be32_bytes(2_000_000)).concat(be32_bytes(800))
+	b = info_frame(header_128, 32, vbri).concat(List.repeat(0, 104)).concat(frames_128(3))
+	Mpeg.stream(2_000_000, b, Start).map_ok(|x| x.length) == Ok(Counted({ info: Vbri, frames: 800, bytes: 2_000_000, gap: Missing }))
+		and Mpeg.after_info(b, 0, { version: Mpeg1, layer: Layer3, kbps: 128, sample_rate: 44100, padded: False, mode: JointStereo }, False) == Ok(521)
+}
+
 # Mono MPEG-2 puts the Xing tag 9 bytes past the header.
 expect {
 	head = [0xFF, 0xF3, 0x84, 0xC0]
@@ -721,11 +744,14 @@ expect {
 		and walked(junk) == Ok(Walked({ frames: 4, bytes: 1668, vbr: False, skipped: 0, tail: Junk(50) }))
 }
 
-# An info frame that counts nothing is not audio: the walk starts past it.
+# An info frame that counts nothing is not audio: the walk starts at the
+# frame after it, also when the info frame runs longer than its header says.
 expect {
 	tag = "Info".to_utf8().concat(be32_bytes(0))
 	b = info_frame(header_128, 32, tag).concat(frames_128(3))
+	longer = info_frame(header_128, 32, tag).concat(List.repeat(0, 50)).concat(frames_128(3))
 	walked(b) == Ok(Walked({ frames: 3, bytes: 1251, vbr: False, skipped: 0, tail: Clean }))
+		and walked(longer) == Ok(Walked({ frames: 3, bytes: 1251, vbr: False, skipped: 0, tail: Clean }))
 }
 
 # A stream with an info frame counting its frames isn't walked.
@@ -758,7 +784,7 @@ expect {
 	claim = { info: Info, frames: 10, bytes: 4170, gap: Missing }
 	whole_s = Mpeg.stream(past_count.len(), past_count, Whole)
 	start_s = Mpeg.stream(past_count.len(), past_count, Start)
-	whole_s.map_ok(|x| x.length) == Ok(WalkedPastInfo({ walk: { frames: 300, bytes: 125_100, vbr: False, skipped: 0, tail: Clean }, claim }))
+	whole_s.map_ok(|x| x.length) == Ok(WalkedPastInfo({ bytes: past_count.len(), walk: { frames: 300, bytes: 125_100, vbr: False, skipped: 0, tail: Clean }, claim }))
 		and whole_s.map_ok(|x| Mpeg.duration(x).map_ok(Model.Duration.millis)) == Ok(Ok(7837))
 		and whole_s.map_ok(Mpeg.kbps) == Ok(128)
 		and whole_s.map_ok(Mpeg.past_info) == Ok(Known({ claim, past: 121_347 }))
@@ -772,7 +798,7 @@ expect {
 expect {
 	b = past_count.concat(List.repeat(0x20, 100)).concat(frames_128(150)).concat(List.repeat(0x20, 7))
 	s = Mpeg.stream(b.len(), b, Whole)
-	s.map_ok(|x| x.length) == Ok(WalkedPastInfo({ walk: { frames: 450, bytes: 187_650, vbr: False, skipped: 100, tail: Junk(7) }, claim: { info: Info, frames: 10, bytes: 4170, gap: Missing } }))
+	s.map_ok(|x| x.length) == Ok(WalkedPastInfo({ bytes: b.len(), walk: { frames: 450, bytes: 187_650, vbr: False, skipped: 100, tail: Junk(7) }, claim: { info: Info, frames: 10, bytes: 4170, gap: Missing } }))
 		and s.map_ok(Mpeg.past_info) == Ok(Known({ claim: { info: Info, frames: 10, bytes: 4170, gap: Missing }, past: b.len() - 4170 }))
 }
 
