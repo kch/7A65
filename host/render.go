@@ -44,10 +44,7 @@ func render(w io.Writer, r FileResult, color bool) {
 }
 
 func renderTag(w io.Writer, p palette, t Tag) {
-	name := map[string]string{"id3v2": "ID3v", "id3v1": "ID3v", "id3v1-enhanced": "Enhanced "}[t.Kind] + t.Version
-	if t.Kind == "unknown" {
-		name = "unknown region"
-	}
+	name := tagName(t)
 	info := fmt.Sprintf("at %d, %s", t.Offset, bytesText(uint64(t.Size)))
 	if len(t.Flags) > 0 {
 		info += ", " + strings.Join(t.Flags, ", ")
@@ -78,7 +75,7 @@ func renderTag(w io.Writer, p palette, t Tag) {
 		field("rating", fmt.Sprintf("%s%s (%d)", strings.Repeat("★", int(*c.Stars)), strings.Repeat("☆", 5-int(*c.Stars)), *c.Rating))
 	}
 
-	if len(t.Frames) > 0 && t.Kind == "id3v2" {
+	if len(t.Frames) > 0 && (t.Kind == "id3v2" || t.Kind == "ape" || t.Kind == "lyrics3") {
 		fmt.Fprintf(w, "    %sframes%s\n", p.dim, p.reset)
 		for _, f := range t.Frames {
 			extra := ""
@@ -307,12 +304,12 @@ func renderBrief(w io.Writer, r FileResult, color, cover, kitty, terminal bool) 
 	}
 }
 
-// tagName is a tag's kind and version, as "ID3v2.4.0" or "ID3v1.1".
+// tagName is a tag's kind and version, as "ID3v2.4.0", "ID3v1.1" or "APEv2".
 func tagName(t Tag) string {
 	if t.Kind == "unknown" {
 		return "unknown region"
 	}
-	return map[string]string{"id3v2": "ID3v", "id3v1": "ID3v", "id3v1-enhanced": "Enhanced "}[t.Kind] + t.Version
+	return map[string]string{"id3v2": "ID3v", "id3v1": "ID3v", "id3v1-enhanced": "Enhanced ", "ape": "APEv", "lyrics3": "Lyrics3v"}[t.Kind] + t.Version
 }
 
 // line is one line of the brief view, and how far its wrapped continuations

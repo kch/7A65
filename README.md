@@ -1,6 +1,6 @@
 # id3
 
-Prints every ID3 tag in audio files. Never writes to the files it reads.
+Prints every ID3, APE and Lyrics3 tag in audio files. Never writes to the files it reads.
 
     id3 [--json | --color] FILE...
 
@@ -15,8 +15,9 @@ not be read, 2 for bad usage.
 - ID3v2.2, 2.3 and 2.4 tags, stacked at the start of the file, and an ID3v2.4
   tag appended at the end (found by its "3DI" footer).
 - ID3v1 and ID3v1.1, and Enhanced TAG ("TAG+").
-- APEv2 and Lyrics3v2 tags at the end are stepped over to reach an appended
-  ID3v2 tag, and reported as present, not read.
+- APEv1 and APEv2, with header, footer or both, at the end of the file (also
+  after ID3v1) or, with a header, at the start.
+- Lyrics3 v1 and v2, at the end of the file.
 
 ID3v2 details handled: syncsafe sizes, whole-tag unsynchronization (2.2,
 2.3), per-frame unsynchronization and data length indicators (2.4), the
@@ -26,6 +27,14 @@ COMM, USLT, APIC and PIC (type, MIME, description and size, not the image),
 URL frames and WXXX, POPM, UFID, PRIV and GEOB. Anything else is shown with
 its ID, size and a short preview. Compressed and encrypted frames are
 reported as such, not decoded.
+
+APE items are one frame each: text with its NUL-separated values (UTF-8,
+or Latin-1 when not valid UTF-8), external locators as "url" frames flagged
+"external", and binary items as "unknown" frames flagged "binary", with size
+and a short hex preview. ReplayGain and MP3GAIN items stay frames only.
+Lyrics3 v2 fields (IND, LYR, INF, AUT, EAL, EAR, ETT, IMG and any other) are
+Latin-1 text frames; EAL, EAR and ETT fill the album, artist and title of the
+clean summary.
 
 The clean summary resolves genres ("(13)", "13", "(4)Eurodisco", "(RX)",
 "(CR)" and plain text), splits "3/12" into number and total, builds a date
@@ -40,7 +49,8 @@ The tag model is Roc; the host is Go.
   its frames and their bodies, and the clean record. Fields that derive from
   others (year from date, stars from rating) are not stored.
 - `Id3.roc` parses one tag region (bytes in) into typed tags and frames and
-  the clean record, and writes them out as JSON. `JsonOut.roc` escapes and
+  the clean record, and writes them out as JSON. `Ape.roc` and `Lyrics3.roc`
+  parse APE and Lyrics3 regions into the same shape. `JsonOut.roc` escapes and
   assembles the JSON; `Names.roc` holds the genre, picture type and
   ID3v2.2 frame ID tables. Bad input never crashes it: every read is
   bounds-checked, and a bad frame becomes a warning on that frame.
@@ -64,6 +74,8 @@ builds `lib/<target>/libapp.a`, builds `./id3`, and runs the Go tests.
 
 ## Tests
 
+- `roc test Ape.roc`, `roc test Lyrics3.roc`: headers, footers, item types
+  and damaged tags.
 - `roc test Id3.roc`: byte-level fixtures for each version, text encodings,
   genre references, unsynchronization and damaged tags.
 - `cd host && go test`: builds synthetic files with every kind of tag in one
@@ -78,4 +90,5 @@ All fixtures are synthetic.
 - Writing tags.
 - Decompressing compressed frames, and reading frames such as USER, SYLT,
   ETCO, RVA2 and CHAP beyond the preview.
-- Other tag formats: APEv2, Lyrics3, MP4 atoms, Vorbis comments.
+- Other tag formats: MP4 atoms, Vorbis comments.
+- Extracting APE cover art.

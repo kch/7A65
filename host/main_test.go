@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,6 +49,108 @@ func apeFooter() []byte {
 	binary.LittleEndian.PutUint32(b[8:], 2000)
 	binary.LittleEndian.PutUint32(b[12:], 32)
 	return b
+}
+
+func le32(n int) []byte { return binary.LittleEndian.AppendUint32(nil, uint32(n)) }
+
+// apeItem is one APE item; flags 0 is text, 2 is binary.
+func apeItem(key string, flags int, value string) []byte {
+	b := append(le32(len(value)), le32(flags)...)
+	return append(append(append(b, key...), 0), value...)
+}
+
+// apeTag is an APEv2 tag with a header and a footer.
+func apeTag(items ...[]byte) []byte {
+	body := bytes.Join(items, nil)
+	block := func(flags int) []byte {
+		b := append([]byte("APETAGEX"), le32(2000)...)
+		b = append(append(append(b, le32(len(body)+32)...), le32(len(items))...), le32(flags)...)
+		return append(b, make([]byte, 8)...)
+	}
+	return append(append(block(0xA0000000), body...), block(0x80000000)...)
+}
+
+func lyrics3v2(fields ...[2]string) []byte {
+	b := "LYRICSBEGIN"
+	for _, f := range fields {
+		b += fmt.Sprintf("%s%05d%s", f[0], len(f[1]), f[1])
+	}
+	return []byte(fmt.Sprintf("%s%06dLYRICS200", b, len(b)))
+}
+
+func kinds(r FileResult) string {
+	var k []string
+	for _, t := range r.Tags {
+		k = append(k, t.Kind+" "+t.Version)
+	}
+	return strings.Join(k, "|")
+}
+
+func TestAPEAndLyrics3(t *testing.T) {
+	start := v23Tag(frame23("TIT2", text("Start Title")))
+	audio := bytes.Repeat([]byte{0xFF, 0xFB, 0x90, 0x00}, 500)
+	ape := apeTag(
+		apeItem("Title", 0, "APE Title"),
+		apeItem("Artist", 0, "One\x00Two"),
+		apeItem("Track", 0, "5/8"),
+		apeItem("MP3GAIN_MINMAX", 0, "001,002"),
+		apeItem("Cover Art (Front)", 2, "a.png\x00\x01\x02"),
+	)
+	lyrics := lyrics3v2([2]string{"IND", "10"}, [2]string{"ETT", "Lyrics Title"}, [2]string{"LYR", "la\r\nla"})
+	old := v1("V1 Title", 4, 17)
+	path := writeFile(t, "a.mp3", start, audio, ape, lyrics, old)
+
+	r := runJSON(t, path)[0]
+	if got, want := kinds(r), "id3v2 2.3.0|ape 2|lyrics3 2|id3v1 1.1"; got != want {
+		t.Fatalf("tags %s, want %s", got, want)
+	}
+	a, l := r.Tags[1], r.Tags[2]
+	if c := a.Clean; str(c.Title) != "APE Title" || str(c.Artist) != "One; Two" || num(c.Track) != 5 || num(c.TrackTotal) != 8 || c.Pictures != 1 {
+		t.Errorf("ape clean %+v", c)
+	}
+	if len(a.Frames) != 5 || len(a.Warnings) != 0 || a.Offset != int64(len(start)+len(audio)) {
+		t.Errorf("ape tag %+v", a)
+	}
+	if str(l.Clean.Title) != "Lyrics Title" || !l.Clean.Lyrics || len(l.Warnings) != 0 || l.Offset != a.Offset+int64(len(ape)) {
+		t.Errorf("lyrics tag %+v", l)
+	}
+
+	var out bytes.Buffer
+	if code := run([]string{path}, &out, &out, true); code != 0 {
+		t.Fatalf("exit %d: %s", code, out.String())
+	}
+	for _, want := range []string{"APEv2", "Lyrics3v2", "MP3GAIN_MINMAX", `la\r\nla`} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("text output lacks %s:\n%q", want, out.String())
+		}
+	}
+
+	// Other orders: ID3v1 before the APE tag, Lyrics3v1, and an APE tag at
+	// the start of the file.
+	for want, parts := range map[string][][]byte{
+		"id3v1 1.1|ape 2":             {audio, old, ape},
+		"ape 2|lyrics3 1|id3v1 1.1":   {audio, ape, []byte("LYRICSBEGINla laLYRICSEND"), old},
+		"lyrics3 2|ape 2":             {audio, lyrics, ape},
+		"ape 2|id3v2 2.4.0|lyrics3 2": {audio, ape, v24Appended(frame24("TIT2", text("x"))), lyrics},
+		"ape 2":                       {ape, audio},
+		"id3v2 2.3.0|ape 2|id3v1 1.1": {start, ape, audio, old},
+	} {
+		if got := kinds(runJSON(t, writeFile(t, "o.mp3", parts...))[0]); got != want {
+			t.Errorf("tags %s, want %s", got, want)
+		}
+	}
+	// An APE tag 131 bytes long has "TAG", from its own magic, 128 from the end.
+	short := apeTag(apeItem("Title", 0, strings.Repeat("x", 131-64-14)))
+	if got := kinds(runJSON(t, writeFile(t, "s.mp3", audio, short))[0]); len(short) != 131 || got != "ape 2" {
+		t.Errorf("%d-byte APE tag read as %s", len(short), got)
+	}
+	// Sizes that point outside the file.
+	bad := apeTag(apeItem("Title", 0, "x"))
+	binary.LittleEndian.PutUint32(bad[len(bad)-20:], 0xFFFFFFFF)
+	runJSON(t, writeFile(t, "bad.mp3", audio, bad), writeFile(t, "badl.mp3", []byte("LYRICSBEGIN999999LYRICS200")), writeFile(t, "cut.mp3", ape[:40]))
+	if n := liveAllocs(); n != 0 {
+		t.Errorf("%d Roc allocations left", n)
+	}
 }
 
 func enhanced(title string) []byte {
@@ -116,7 +219,7 @@ func TestEveryTagInOneFile(t *testing.T) {
 	for _, tag := range r.Tags {
 		kinds = append(kinds, tag.Kind+" "+tag.Version)
 	}
-	want := []string{"id3v2 2.3.0", "id3v2 2.4.0", "id3v1-enhanced TAG+", "id3v1 1.1"}
+	want := []string{"id3v2 2.3.0", "id3v2 2.4.0", "ape 2", "id3v1-enhanced TAG+", "id3v1 1.1"}
 	if strings.Join(kinds, "|") != strings.Join(want, "|") {
 		t.Fatalf("tags %q, want %q", kinds, want)
 	}
@@ -135,10 +238,10 @@ func TestEveryTagInOneFile(t *testing.T) {
 	if want := int64(len(start) + len(audio)); r.Tags[1].Offset != want {
 		t.Errorf("appended offset %d, want %d", r.Tags[1].Offset, want)
 	}
-	if c := r.Tags[3].Clean; str(c.Title) != "V1 Title" || num(c.Track) != 4 || strings.Join(c.Genres, ",") != "Rock" {
+	if c := r.Tags[4].Clean; str(c.Title) != "V1 Title" || num(c.Track) != 4 || strings.Join(c.Genres, ",") != "Rock" {
 		t.Errorf("v1 clean %+v", c)
 	}
-	if len(r.Notes) != 1 || !strings.Contains(r.Notes[0], "APEv2") {
+	if len(r.Notes) != 0 {
 		t.Errorf("notes %q", r.Notes)
 	}
 	if n := liveAllocs(); n != 0 {

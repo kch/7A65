@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -15,12 +16,20 @@ type region struct {
 }
 
 // maxStacked bounds how many ID3v2 tags in a row are read from the start of
-// a file, so a file of repeated headers cannot loop for long.
-const maxStacked = 16
+// a file, so a file of repeated headers cannot loop for long. maxTail does the
+// same for the tags peeled off the end.
+const (
+	maxStacked = 16
+	maxTail    = 16
+)
 
-// findRegions locates every ID3 tag in a file: ID3v2 tags stacked at the
-// start, then from the end ID3v1, Enhanced TAG, an appended ID3v2.4 tag, and
-// the other end-of-file tags it steps over to reach one (APEv2, Lyrics3v2).
+// maxLyrics1 is the longest Lyrics3v1 tag: 11 bytes of "LYRICSBEGIN", 5100 of
+// lyrics and 9 of "LYRICSEND".
+const maxLyrics1 = 11 + 5100 + 9
+
+// findRegions locates every tag in a file: ID3v2 tags stacked at the start
+// and an APEv2 tag with a header after them, then from the end ID3v1,
+// Enhanced TAG, and in any order appended ID3v2.4, APE and Lyrics3 tags.
 // It only reads.
 func findRegions(f io.ReaderAt, size int64) (regions []region, notes []string, err error) {
 	at := func(off int64, n int64) ([]byte, error) {
@@ -59,78 +68,167 @@ func findRegions(f io.ReaderAt, size int64) (regions []region, notes []string, e
 		regions = append(regions, region{off, b})
 		off += n
 	}
+	if off+apeBlock <= size {
+		h, err := at(off, apeBlock)
+		if err != nil {
+			return nil, nil, err
+		}
+		if string(h[:8]) == "APETAGEX" && binary.LittleEndian.Uint32(h[20:24])&apeIsHeader != 0 {
+			// The size covers the items and the footer, not this header.
+			n := apeBlock + int64(binary.LittleEndian.Uint32(h[12:16]))
+			if off+n > size {
+				notes = append(notes, fmt.Sprintf("APE tag at %d runs past the end of the file", off))
+				n = size - off
+			}
+			b, err := at(off, n)
+			if err != nil {
+				return nil, nil, err
+			}
+			regions = append(regions, region{off, b})
+			off += n
+		}
+	}
 	startEnd := off
 
 	end := size
-	var tail []region
-	if end-128 >= startEnd {
-		b, err := at(end-128, 128)
+	var tail []region // last in the file first
+
+	// take adds the bytes from start to end as a region.
+	take := func(start int64) (bool, error) {
+		b, err := at(start, end-start)
 		if err != nil {
-			return nil, nil, err
+			return false, err
 		}
-		if string(b[:3]) == "TAG" {
-			tail = append(tail, region{end - 128, b})
-			end -= 128
-			if end-227 >= startEnd {
-				e, err := at(end-227, 227)
-				if err != nil {
-					return nil, nil, err
-				}
-				if string(e[:4]) == "TAG+" {
-					tail = append(tail, region{end - 227, e})
-					end -= 227
-				}
-			}
-		}
+		tail = append(tail, region{start, b})
+		end = start
+		return true, nil
 	}
-	if end-15 >= startEnd {
-		b, err := at(end-15, 15)
-		if err != nil {
-			return nil, nil, err
+	// last returns the n bytes before end, or nil when they are not all
+	// after the tags at the start.
+	last := func(n int64) ([]byte, error) {
+		if end-n < startEnd {
+			return nil, nil
 		}
-		if string(b[6:]) == "LYRICS200" {
-			if n, perr := strconv.Atoi(string(b[:6])); perr == nil && end-15-int64(n) >= startEnd {
-				notes = append(notes, fmt.Sprintf("Lyrics3v2 tag at %d, not read", end-15-int64(n)))
-				end -= 15 + int64(n)
-			}
-		}
+		return at(end-n, n)
 	}
-	if end-32 >= startEnd {
-		b, err := at(end-32, 32)
-		if err != nil {
-			return nil, nil, err
+	// starts reports whether the bytes at start begin with magic.
+	starts := func(start int64, magic string) (bool, error) {
+		if start < startEnd || start+int64(len(magic)) > end {
+			return false, nil
 		}
-		if string(b[:8]) == "APETAGEX" {
-			n := int64(binary.LittleEndian.Uint32(b[12:16]))
-			if binary.LittleEndian.Uint32(b[20:24])&(1<<31) != 0 {
-				n += 32
-			}
-			if end-n >= startEnd {
-				notes = append(notes, fmt.Sprintf("APEv2 tag at %d, not read", end-n))
-				end -= n
-			}
-		}
+		b, err := at(start, int64(len(magic)))
+		return err == nil && string(b) == magic, err
 	}
-	if end-10 >= startEnd {
-		b, err := at(end-10, 10)
-		if err != nil {
-			return nil, nil, err
+
+	id3v1 := func() (bool, error) {
+		b, err := last(128)
+		if b == nil || string(b[:3]) != "TAG" {
+			return false, err
 		}
-		if string(b[:3]) == "3DI" && syncsafeOK(b[6:10]) {
-			start := end - 20 - syncsafe(b[6:10])
-			if start >= startEnd {
-				h, err := at(start, 3)
-				if err != nil {
-					return nil, nil, err
-				}
-				if string(h) == "ID3" {
-					r, err := at(start, end-start)
-					if err != nil {
-						return nil, nil, err
-					}
-					tail = append(tail, region{start, r})
-				}
+		// An APE tag of just the wrong length has "TAG" 128 bytes from its
+		// end, inside its own "APETAGEX" header.
+		if inAPE, err := starts(end-131, "APETAGEX"); inAPE || err != nil {
+			return false, err
+		}
+		if ok, err := take(end - 128); !ok {
+			return false, err
+		}
+		if e, err := last(227); e == nil || string(e[:4]) != "TAG+" {
+			return true, err
+		}
+		return take(end - 227)
+	}
+	lyrics3v2 := func() (bool, error) {
+		b, err := last(15)
+		if b == nil || string(b[6:]) != "LYRICS200" {
+			return false, err
+		}
+		// The size counts from "LYRICSBEGIN" to the size itself.
+		n, perr := strconv.ParseUint(string(b[:6]), 10, 32)
+		if perr != nil {
+			return false, nil
+		}
+		start := end - 15 - int64(n)
+		if ok, err := starts(start, "LYRICSBEGIN"); !ok {
+			return false, err
+		}
+		return take(start)
+	}
+	lyrics3v1 := func() (bool, error) {
+		if b, err := last(9); b == nil || string(b) != "LYRICSEND" {
+			return false, err
+		}
+		n := min(end-startEnd, maxLyrics1)
+		b, err := at(end-n, n)
+		if err != nil {
+			return false, err
+		}
+		i := bytes.LastIndex(b, []byte("LYRICSBEGIN"))
+		if i < 0 {
+			return false, nil
+		}
+		return take(end - n + int64(i))
+	}
+	ape := func() (bool, error) {
+		b, err := last(apeBlock)
+		if b == nil || string(b[:8]) != "APETAGEX" {
+			return false, err
+		}
+		flags := binary.LittleEndian.Uint32(b[20:24])
+		if flags&apeIsHeader != 0 {
+			return false, nil
+		}
+		n := int64(binary.LittleEndian.Uint32(b[12:16]))
+		start := end - n
+		if n < apeBlock || start < startEnd {
+			notes = append(notes, fmt.Sprintf("APE footer at %d gives an impossible size, not read", end-apeBlock))
+			end -= apeBlock
+			return true, nil
+		}
+		if flags&apeHasHeader != 0 {
+			ok, err := starts(start-apeBlock, "APETAGEX")
+			if err != nil {
+				return false, err
 			}
+			if ok {
+				start -= apeBlock
+			}
+		}
+		return take(start)
+	}
+	appended := func() (bool, error) {
+		b, err := last(10)
+		if b == nil || string(b[:3]) != "3DI" || !syncsafeOK(b[6:10]) {
+			return false, err
+		}
+		start := end - 20 - syncsafe(b[6:10])
+		if ok, err := starts(start, "ID3"); !ok {
+			return false, err
+		}
+		return take(start)
+	}
+
+	// ID3v1 is looked for first, and once more behind an APE or Lyrics3 tag
+	// that a writer added after it.
+	seenV1 := false
+	for i := 0; i < maxTail; i++ {
+		found := false
+		if !seenV1 {
+			if found, err = id3v1(); err != nil {
+				return nil, nil, err
+			}
+			seenV1 = found
+		}
+		for _, peel := range []func() (bool, error){lyrics3v2, lyrics3v1, ape, appended} {
+			if found {
+				break
+			}
+			if found, err = peel(); err != nil {
+				return nil, nil, err
+			}
+		}
+		if !found {
+			break
 		}
 	}
 	for i := len(tail) - 1; i >= 0; i-- {
@@ -138,6 +236,13 @@ func findRegions(f io.ReaderAt, size int64) (regions []region, notes []string, e
 	}
 	return regions, notes, nil
 }
+
+// An APE header or footer, and the flags that tell them apart.
+const (
+	apeBlock     = 32
+	apeHasHeader = 1 << 31
+	apeIsHeader  = 1 << 29
+)
 
 func syncsafe(b []byte) int64 {
 	return int64(b[0]&0x7F)<<21 | int64(b[1]&0x7F)<<14 | int64(b[2]&0x7F)<<7 | int64(b[3]&0x7F)

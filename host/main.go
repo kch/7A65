@@ -1,4 +1,4 @@
-// Command id3 prints every ID3 tag in audio files: colored text on a
+// Command id3 prints every ID3, APE and Lyrics3 tag in audio files: colored text on a
 // terminal, JSON lines otherwise. It never writes to the files it reads.
 package main
 
@@ -11,9 +11,9 @@ import (
 
 const usage = `usage: id3 [--json | --color] [--brief [--cover]] FILE...
 
-Prints every ID3 tag in each FILE: stacked ID3v2 tags at the start, an
-appended ID3v2.4 tag, ID3v1 and Enhanced TAG at the end. For each tag it
-shows a clean summary (title, artist, track, date, genre...) and the raw
+Prints every ID3, APE and Lyrics3 tag in each FILE: stacked ID3v2 tags at
+the start, then ID3v1, Enhanced TAG, appended ID3v2.4, APE and Lyrics3 tags
+at the end. For each tag it shows a clean summary (title, artist, track, date, genre...) and the raw
 frames. Files are only read.
 
 Output is colored text when stdout is a terminal, and JSON otherwise:

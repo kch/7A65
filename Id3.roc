@@ -6,7 +6,9 @@
 ## field: every read is bounds-checked, a bad frame becomes an error on that
 ## frame, and parsing goes on with the next one.
 
+import Ape
 import JsonOut
+import Lyrics3
 import Model
 import Names
 
@@ -44,6 +46,8 @@ Id3 :: [].{
 		[0x49, 0x44, 0x33, ..] => Id3.read_v2(bytes)
 		[0x54, 0x41, 0x47, 0x2B, ..] => Id3.read_enhanced(bytes)
 		[0x54, 0x41, 0x47, ..] => Id3.read_v1(bytes)
+		[0x41, 0x50, 0x45, 0x54, 0x41, 0x47, 0x45, 0x58, ..] => Ape.read(bytes)
+		[0x4C, 0x59, 0x52, 0x49, 0x43, 0x53, 0x42, 0x45, 0x47, 0x49, 0x4E, ..] => Lyrics3.read(bytes)
 		_ => {
 			kind: Unknown,
 			size: bytes.len(),
@@ -861,6 +865,8 @@ Id3 :: [].{
 		Id3v2(_) => "id3v2"
 		Id3v1(_) => "id3v1"
 		EnhancedTag => "id3v1-enhanced"
+		Ape(_) => "ape"
+		Lyrics3(_) => "lyrics3"
 		Unknown => "unknown"
 	}
 
@@ -870,6 +876,8 @@ Id3 :: [].{
 		Id3v2({ major, revision }) => "2.${major.to_str()}.${revision.to_str()}"
 		Id3v1({ track }) => if (track) "1.1" else "1.0"
 		EnhancedTag => "TAG+"
+		Ape({ version }) => version.to_str()
+		Lyrics3({ version }) => version.to_str()
 		Unknown => ""
 	}
 

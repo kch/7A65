@@ -5,6 +5,8 @@ set -e
 cd "$(dirname "$0")"
 roc check app.roc
 roc test Id3.roc
+roc test Ape.roc
+roc test Lyrics3.roc
 roc glue ~/src/roc/src/glue/src/CGlue.roc glue platform/main.roc
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64) target=arm64mac ;;

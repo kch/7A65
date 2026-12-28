@@ -12,6 +12,8 @@ Model :: [].{
 		Id3v2({ major : U8, revision : U8 }),
 		Id3v1({ track : Bool }),
 		EnhancedTag,
+		Ape({ version : U8 }),
+		Lyrics3({ version : U8 }),
 		Unknown,
 	]
 
