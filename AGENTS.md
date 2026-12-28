@@ -18,6 +18,26 @@ rules for changing it.
 - Output must not change by accident. Before and after any refactor, compare
   `--json` output over a set of real files (see Testing).
 
+## Design
+
+Two ideas shape the code, in Roc and in Go alike:
+
+- **"Functional Core, Imperative Shell"** (Gary Bernhardt, Destroy All
+  Software; also his talk "Boundaries"). The decisions live in pure
+  functions that take data and return data; reading files, printing and
+  other effects stay in a thin outer layer that calls them. Here the Roc
+  parsers are the core and the Go host is the shell, and inside the host the
+  same split holds: finding regions, picking a cover mode or listing
+  problems are plain functions over values, kept apart from the code that
+  opens files and writes to the terminal.
+- **"Making Impossible States Impossible"** (Richard Feldman, elm-conf
+  2016). Shape the types so a wrong value can't be built: a union instead of
+  a string or a pair of flags, an opaque type with a checked constructor
+  instead of a bare number (`Date`, `MusicalKey`, `StarCount`), `Field`
+  instead of a value plus a separate "was it repaired" flag. Broken input
+  still has to be represented, so it gets its own honest variant (`Invalid`,
+  a warning on the frame) rather than a value that pretends to be valid.
+
 ## Shape
 
     file ──► Go host: find byte regions ──► Roc: parse each region ──► JSON ──► Go: print
