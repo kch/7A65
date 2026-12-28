@@ -88,7 +88,7 @@ Flac :: [].{
 			kind: Flac,
 			size: n,
 			flags: [],
-			warnings: $warnings.concat(Flac.repeats($comments)),
+			warnings: $warnings.concat(Model.repeats($comments.map(|c| c.key).keep_if(|k| k != ""), "key")),
 			frames: $frames,
 			clean: Flac.clean($comments, $pictures),
 		}
@@ -224,22 +224,6 @@ Flac :: [].{
 		}
 	}
 
-	## One warning for each key that appears more than once, in file order.
-	repeats = |comments| {
-		var $counts = Dict.empty()
-		var $keys = []
-		for c in comments {
-			if c.key != "" {
-				seen = $counts.get(c.key) ?? 0.U64
-				if seen == 1 {
-					$keys = $keys.append(c.key)
-				} else {}
-				$counts = $counts.insert(c.key, seen + 1)
-			} else {}
-		}
-		$keys.map(|k| "key ${k} appears ${($counts.get(k) ?? 0).to_str()} times")
-	}
-
 	# The clean record
 
 	clean = |comments, pictures| {
@@ -274,10 +258,7 @@ Flac :: [].{
 			},
 			bpm: Flac.first(comments, ["BPM"]),
 			key: Flac.first(comments, ["KEY", "INITIALKEY"]),
-			compilation: match Flac.first(comments, ["COMPILATION"]) {
-				Known(v) => if (v == "1") Known(True) else if (v == "0") Known(False) else Missing
-				Missing => Missing
-			},
+			compilation: Model.flag(Flac.first(comments, ["COMPILATION"])),
 			rating,
 			composer: text(["COMPOSER"]),
 			grouping: text(["GROUPING", "CONTENTGROUP"]),
@@ -327,10 +308,7 @@ Flac :: [].{
 	}
 
 	number = |text| match text {
-		Known(s) => match U64.from_str(s.trim()) {
-			Ok(x) => Known(x)
-			Err(_) => Missing
-		}
+		Known(s) => Model.number(s)
 		Missing => Missing
 	}
 

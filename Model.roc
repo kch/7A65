@@ -159,6 +159,30 @@ Model :: [].{
 		}
 	}
 
+	## "1" or "0" as yes or no; anything else is not set.
+	flag : Opt(Str) -> Opt(Bool)
+	flag = |t| match t {
+		Known(v) if v.trim() == "1" => Known(True)
+		Known(v) if v.trim() == "0" => Known(False)
+		_ => Missing
+	}
+
+	## A warning for each name that appears more than once, such as
+	## "key COMMENT appears 2 times". `noun` names what the names are.
+	repeats : List(Str), Str -> List(Str)
+	repeats = |names, noun| {
+		var $counts = Dict.empty()
+		var $order = []
+		for name in names {
+			seen = $counts.get(name) ?? 0.U64
+			if seen == 1 {
+				$order = $order.append(name)
+			}
+			$counts = $counts.insert(name, seen + 1)
+		}
+		$order.map(|k| "${noun} ${k} appears ${($counts.get(k) ?? 0).to_str()} times")
+	}
+
 	## A field's usable value: Known, or the value a fix produced.
 	usable : Field(a) -> Opt(a)
 	usable = |f| match f {

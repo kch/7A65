@@ -137,7 +137,7 @@ Id3 :: [].{
 				kind: Id3v2({ major, revision }),
 				size: raw.len(),
 				flags,
-				warnings: $warnings.concat(ext_warning).concat(walked.warnings),
+				warnings: $warnings.concat(ext_warning).concat(walked.warnings).concat(Model.repeats(frames.map(|fr| fr.id).keep_if(Id3.single), "frame")),
 				frames,
 				clean: Id3.clean_v2(frames),
 			}
@@ -362,6 +362,12 @@ Id3 :: [].{
 		}
 	}
 
+	## True for frames a tag should hold once: text frames other than TXXX.
+	## Comments, pictures and user-defined frames may repeat with different
+	## descriptions.
+	single : Str -> Bool
+	single = |id| id.starts_with("T") and id != "TXXX" and id != "TXX"
+
 	## True when `b` has no 0xFF followed by 0xE0 or more, as unsynchronized data must.
 	looks_unsynchronized : List(U8) -> Bool
 	looks_unsynchronized = |b| {
@@ -533,10 +539,7 @@ Id3 :: [].{
 			comment: Id3.comment_of(frames),
 			bpm: text(["TBPM", "TBP"]),
 			key: text(["TKEY", "TKE"]),
-			compilation: match text(["TCMP", "TCP"]) {
-				Known(v) => if (v == "1") Known(True) else if (v == "0") Known(False) else Missing
-				Missing => Missing
-			},
+			compilation: Model.flag(text(["TCMP", "TCP"])),
 			rating: match rating {
 				Known(r) if r > 0 => Known(Popm(r))
 				_ => Missing
@@ -795,8 +798,7 @@ Id3 :: [].{
 			text = Str.from_utf8_lossy(head)
 			if (d.len() > 32) "${text}..." else text
 		} else {
-			hex = Str.join_with(d.take_first(16).map(Bytes.hex_byte), " ")
-			if (d.len() > 16) "${hex} ..." else hex
+			Bytes.hex(d)
 		}
 	}
 

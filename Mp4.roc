@@ -357,7 +357,6 @@ Mp4 :: [].{
 		track = Mp4.position(items, "trkn")
 		disc = Mp4.position(items, "disk")
 		date = Model.date_from(text("\u(a9)day"))
-		genre_text = text("\u(a9)gen")
 		bpm = Mp4.first_number(items, "tmpo")
 		compilation = Mp4.first_number(items, "cpil")
 		key_names = ["com.apple.iTunes:initialkey", "com.apple.iTunes:KEY", "com.apple.iTunes:key"]
@@ -370,9 +369,9 @@ Mp4 :: [].{
 			track,
 			disc,
 			date,
-			genres: match genre_text {
-				Known(g) => [g]
-				Missing => match Mp4.first_number(items, "gnre") {
+			genres: match Mp4.texts_of(items, "\u(a9)gen") {
+				[_, ..] as names => names.take_first(Model.max_values)
+				[] => match Mp4.first_number(items, "gnre") {
 					Known(n) => match Mp4.genre(n) {
 						Ok(name) => [name]
 						Err(_) => []
@@ -407,6 +406,19 @@ Mp4 :: [].{
 			},
 		}
 	}
+
+	## Every non-empty text value of the items with this ID, in order.
+	texts_of : List(Item), Str -> List(Str)
+	texts_of = |items, id|
+		items
+			.keep_if(|it| it.id == id)
+			.join_map(|it| it.values)
+			.keep_oks(|v| match v {
+				Text(t) => Ok(t.trim())
+				_ => Err(NotText)
+			})
+			.keep_if(|t| t != "")
+			.fold([], |seen, t| if (seen.contains(t)) seen else seen.append(t))
 
 	## The text values of the first matching item that has any, trimmed and
 	## joined.

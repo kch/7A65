@@ -53,7 +53,13 @@ Ape :: [].{
 			flags: $flags,
 			warnings: $warnings.concat(walked.warnings),
 			frames: walked.frames,
-			clean: Ape.clean(walked.items),
+			clean: {
+				..Ape.clean(walked.items),
+				pictures: walked.frames.keep_if(|fr| match fr.body {
+					Picture(_) => True
+					_ => False
+				}).len(),
+			},
 		}
 	}
 
@@ -109,6 +115,9 @@ Ape :: [].{
 				} else if kind == 2 {
 					url = Ape.text(data)
 					$frames = $frames.append({ id: key, size, flags: $flags.append("external"), warnings: $notes, body: Url(url) })
+				} else if Ape.lower(key_bytes).starts_with("cover art") {
+					$frames = $frames.append({ id: key, size, flags: $flags.append("binary"), warnings: $notes, body: Ape.cover(Ape.lower(key_bytes), data) })
+					$items = $items.append({ key: Ape.lower(key_bytes), values: [] })
 				} else {
 					$frames = $frames.append({ id: key, size, flags: $flags.append("binary"), warnings: $notes, body: Unknown({ preview: Bytes.hex(data) }) })
 					$items = $items.append({ key: Ape.lower(key_bytes), values: [] })
@@ -150,12 +159,12 @@ Ape :: [].{
 			genres: $genres,
 			comment: first(["comment"]),
 			bpm: first(["bpm"]),
-			key: Missing,
-			compilation: Missing,
+			key: first(["key", "initialkey"]),
+			compilation: Model.flag(first(["compilation"])),
 			rating: Missing,
 			composer: first(["composer"]),
-			grouping: Missing,
-			pictures: items.keep_if(|i| i.key.starts_with("cover art")).len(),
+			grouping: first(["grouping", "contentgroup"]),
+			pictures: 0,
 			lyrics: first(["lyrics"]) != Missing,
 		}
 	}
@@ -200,6 +209,21 @@ Ape :: [].{
 	## Keys compare without regard to ASCII case.
 	lower : List(U8) -> Str
 	lower = |b| Bytes.latin1(b.map(|x| if (x >= 0x41 and x <= 0x5A) x + 32 else x))
+
+	## A "Cover Art (...)" item: the file name, a NUL, then the image. The
+	## key names the picture type; the image's first bytes name its format.
+	cover : Str, List(U8) -> Model.Body
+	cover = |key, data| {
+		name_end = data.find_first_index(|x| x == 0) ?? data.len()
+		image = data.drop_first(name_end + 1)
+		mime =
+			if (image.starts_with([0xFF, 0xD8])) "image/jpeg"
+			else if (image.starts_with([0x89, 0x50, 0x4E, 0x47])) "image/png"
+			else if (image.starts_with("GIF".to_utf8())) "image/gif"
+			else ""
+		kind = if (key.contains("front")) 3 else if (key.contains("back")) 4 else 0
+		Picture({ mime, kind, desc: Bytes.latin1(data.take_first(name_end)), size: image.len(), data: image })
+	}
 
 	magic_at : List(U8), U64 -> Bool
 	magic_at = |b, i| b.sublist({ start: i, len: 8 }) == "APETAGEX".to_utf8()
@@ -264,3 +288,10 @@ expect {
 
 expect Ape.read("APETAGEX".to_utf8()).frames.len() == 0
 expect Ape.read("APETAGEX".to_utf8().concat(List.repeat(0xFF, 24))).frames.len() == 0
+
+# A cover art item becomes a picture: file name as description, image after the NUL.
+expect {
+	image = [0xFF, 0xD8, 0xFF, 0xE0]
+	body = Ape.cover("cover art (front)", "front.jpg".to_utf8().concat([0]).concat(image))
+	body == Picture({ mime: "image/jpeg", kind: 3, desc: "front.jpg", size: 4, data: image })
+}

@@ -30,7 +30,7 @@ Lyrics3 :: [].{
 			if !v2 {
 				$warnings = $warnings.append("no LYRICS200 or LYRICSEND at the end")
 			} else if Lyrics3.digits(bytes.sublist({ start: n - 15, len: 6 })) != Ok(end) {
-				$warnings = $warnings.append("tag size does not match the ${end.to_str()} bytes in the region")
+				$warnings = $warnings.append("tag says ${Lyrics3.size_text(bytes.sublist({ start: n - 15, len: 6 }))} bytes, region holds ${end.to_str()}")
 			} else {}
 			{
 				kind: Lyrics3({ version: 2 }),
@@ -72,6 +72,10 @@ Lyrics3 :: [].{
 	}
 
 	## A decimal number filling all of `b`.
+	## The tag's size field as written, for warnings.
+	size_text : List(U8) -> Str
+	size_text = |b| Str.from_utf8_lossy(b)
+
 	digits : List(U8) -> Try(U64, [NotDigits])
 	digits = |b|
 		if (!b.is_empty() and b.all(|x| x >= 0x30 and x <= 0x39))
