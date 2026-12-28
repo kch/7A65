@@ -64,6 +64,10 @@ Two ideas shape the code, in Roc and in Go alike:
   APE, FLAC and MP4, writes JSON, and extracts covers.
 - `Id3.roc` (ID3v2, Enhanced TAG, ID3v1), `Ape.roc`, `Lyrics3.roc`,
   `Flac.roc`, `Mp4.roc`: one parser each, all producing the same `Tag`.
+- `Traktor.roc`: the analysis Traktor keeps in a PRIV frame owned by
+  TRAKTOR4, a tree of chunks, decoded into `Model.TraktorAnalysis`. `Id3`
+  calls it; damage anywhere makes the whole reading an error, and the frame
+  stays `Owned` with a warning.
 - `JsonOut.roc` escapes and assembles JSON; `Names.roc` holds the genre,
   picture type and ID3v2.2 frame ID tables.
 
@@ -87,7 +91,8 @@ unsigned arithmetic uses `Bytes.sat_sub` where it could go below zero.
   kebab-case name in `Model.fix_name` and, if it's user-facing, a line in
   the README.
 - `Date`, `MusicalKey`, `StarCount` and `Percentage` are opaque with checked
-  constructors: an out-of-range value can't be built.
+  constructors: an out-of-range value can't be built. So are `Bpm` and
+  `Millis`, Traktor's floats kept as stored, which take only finite values.
 - Where the source has a limited set of variants (tag kinds, APE versions),
   use a union, not a number or a string.
 
