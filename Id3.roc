@@ -526,9 +526,9 @@ Id3 :: [].{
 	whole_utf8 = |b| {
 		if Str.from_utf8(b).is_ok() return b
 		# A cut-off character is a lead byte followed only by continuation bytes,
-		# fewer than the lead byte announces. A lone lead byte at the end is also
-		# a Latin-1 letter (à is 0xE0), so it counts only when the rest already
-		# holds UTF-8 beyond ASCII.
+		# fewer than the lead byte announces. Those bytes are also Latin-1
+		# letters and signs (à is 0xE0, "é»" is E9 BB), so they count only when
+		# the rest already holds UTF-8 beyond ASCII.
 		cut = |k| {
 			tail = b.take_last(k)
 			needed = match tail.first() ?? 0 {
@@ -537,7 +537,7 @@ Id3 :: [].{
 				x if x >= 0xC0 => 2
 				_ => 0
 			}
-			k < needed and tail.drop_first(1).all(|x| x >= 0x80 and x < 0xC0) and (k > 1 or b.drop_last(1).any(|x| x >= 0x80))
+			k < needed and tail.drop_first(1).all(|x| x >= 0x80 and x < 0xC0) and b.drop_last(k).any(|x| x >= 0x80)
 		}
 		match [1, 2, 3].find_first(|k| k <= b.len() and cut(k)) {
 			Ok(k) if Str.from_utf8(b.drop_last(k)).is_ok() => b.drop_last(k)
@@ -1155,18 +1155,26 @@ expect {
 
 # A UTF-8 character cut off at the field's width is dropped, not read as
 # Windows-1252, and the field counts as repaired: a whole ’ (E2 80 99) then
-# the first byte of a two-byte character; and a field whose only high bytes
-# are a cut-off character.
+# the first byte of a two-byte character, or then the first two bytes of a
+# three-byte character.
 expect {
 	v1 = |title| Id3.read("TAG".to_utf8().concat(title).concat(List.repeat(0, 30 + 30 + 4 + 30)).append(255))
 	whole_then_cut = v1(List.repeat('a', 26).concat([0xE2, 0x80, 0x99, 0xC3]))
-	only_cut = v1(List.repeat('a', 28).concat([0xE2, 0x80]))
+	whole_then_two = v1(List.repeat('a', 25).concat([0xE2, 0x80, 0x99, 0xE2, 0x80]))
 	value_of = |f| match f {
 		Fixed({ how: Utf8AsLatin1, value, .. }) => value
 		_ => "not repaired as UTF-8"
 	}
 	value_of(whole_then_cut.clean.title) == Str.concat(Str.repeat("a", 26), "\u(2019)")
-		and value_of(only_cut.clean.title) == Str.repeat("a", 28)
+		and value_of(whole_then_two.clean.title) == Str.concat(Str.repeat("a", 25), "\u(2019)")
+}
+
+# A full field whose only high bytes look like the start of a cut UTF-8
+# character is Latin-1 as stored: "é»" is E9 BB, a three-byte lead and a
+# continuation byte.
+expect {
+	v1 = |title| Id3.read("TAG".to_utf8().concat(title).concat(List.repeat(0, 30 + 30 + 4 + 30)).append(255))
+	v1(List.repeat('A', 28).concat([0xE9, 0xBB])).clean.title == Known(Str.concat(Str.repeat("A", 28), "\u(e9)\u(bb)"))
 }
 
 # A Windows-1252 ellipsis in ID3v1.
