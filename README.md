@@ -78,25 +78,29 @@ numbers come from:
 - `xing`: an MP3's info frame (Xing, Info or VBRI), which counts its frames
 - `estimate`: an MP3 without one, from the audio's size and the first
   frame's bit rate; exact for a constant bit rate
-- `counted`: an MP3 without one, or whose audio runs past it, with
-  `--deep`: every frame header read, so `frames` and the length are exact
-  and `bitrate` is the true average; `skipped` gives the bytes skipped
-  over between broken frames, and
-  `trailing` or `truncated` those after the last whole frame, as junk or
-  as a frame cut short
+- `counted`: an MP3 without one, or whose audio runs past it or ends
+  short of it, with `--deep`: every frame header read, so `frames` and
+  the length are exact and `bitrate` is the true average; `skipped` gives
+  the bytes skipped over between broken frames, and `trailing` or
+  `truncated` those after the last whole frame, as junk or as a frame cut
+  short
 - `moov`: an MP4 file's sound track, with `bits` for ALAC
 - `streaminfo`: a FLAC file's STREAMINFO, which also gives `bits` and
   `samples`
 
 What a file doesn't say is left out. When an MP3's audio runs well past what
-its info frame counts, as when two files were joined, the length is
-estimated from the size at the info frame's average bit rate, or with
-`--deep` counted frame by frame. `info_frame` holds what the frame counts
-(`frames`, `bytes`, and `duration_ms`, the length they make) and
-`bytes_past`, the audio after them; the full view gives that length too,
-and `--check --notes` says how far past it the audio runs. With `--deep`,
-tags in the middle split the audio: `streams` lists each part, and the
-length is their sum.
+its info frame counts, as when two files were joined, or ends well short
+of it, as when a download was cut, the length is estimated from the size
+at the info frame's average bit rate, or with `--deep` counted frame by
+frame. `info_frame` holds what the frame counts (`frames`, `bytes`, and
+`duration_ms`, the length they make) and `bytes_past` or `bytes_short`,
+how far the audio runs past them or ends short of them; the full view
+gives that length too, and `--check --notes` says how far past or short
+of it the audio is. With `--deep`, tags in the middle split the audio:
+`streams` lists each part, and the length is their sum.
+
+A WAV file of PCM sound and an AIFF file have no `audio` object: their
+properties are not read. A WAV file holding MPEG audio is read as MPEG.
 
 ## What it reads
 
@@ -149,12 +153,13 @@ When several things go wrong, the most serious one wins.
     --notes     with --check, also list what isn't wrong but worth knowing:
                 tags in odd places, frames stored compressed or encrypted,
                 cover pictures holding an older tag's leftovers, audio
-                running past what its info frame counts
+                running past or short of what its info frame counts
     --json      JSON even on a terminal
     --text      readable text with no color, even when piped
     --color     colored text even when piped or with NO_COLOR set
     --deep      also search the whole file for tags in the middle, and
-                count the frames of an MP3 that has no info frame
+                count the frames of an MP3 that has no info frame or
+                one that miscounts the audio
     -j N        read N files at once (default 8)
     -0          the file list on stdin is NUL-separated (also detected)
 

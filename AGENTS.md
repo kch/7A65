@@ -130,12 +130,12 @@ unsigned arithmetic uses `Bytes.sat_sub` where it could go below zero.
   FLAC stream. An MPEG stream's `MpegLength` says how its length is known:
   `Counted` by its info frame, `Sized` from its bytes with no info frame,
   `Walked` by reading every frame header when there is none and the host
-  sent all of the audio (`Reach` `Whole`, with `--deep`), `PastInfo`
-  when the audio runs clearly past what the info frame counts, or
-  `WalkedPastInfo`, such a stream walked from the frame after its info
-  frame. Both past-info variants keep the info frame's `InfoCount` apart
-  from the audio's own length, so the JSON gives both; its `how` follows
-  from the variant (`xing`, `estimate`, `counted`). `Duration` is
+  sent all of the audio (`Reach` `Whole`, with `--deep`), `Miscounted`
+  when the audio runs clearly past what the info frame counts or ends
+  clearly short of it, or `WalkedMiscounted`, such a stream walked from
+  the frame after its info frame. Both keep the info frame's `InfoCount`
+  apart from the audio's own length, so the JSON gives both; its `how`
+  follows from the variant (`xing`, `estimate`, `counted`). `Duration` is
   opaque, a length in units of a scale that is never 0.
 
 ## Region finding (Go)
@@ -148,9 +148,13 @@ offset, its bytes and its `Kind` (ID3v2, APE, FLAC metadata, MP4 moov...).
 `Scan` also gives the span between the tags at the start and those at the
 end (`Between`, the audio in an MP3 or FLAC file) and its first 4 KB
 (`Head`), read right after the tags at the start, where `Find` reads
-anyway. The host reads more only when the head shows no MPEG frame, and
-with `--deep`, which sends Roc all of each stretch of MPEG audio (up to
-256 MB) so it can walk the frames of a stream that has no info frame.
+anyway; it can run past `Between`'s end. `Layout.MP4` says the file is
+MP4, whose audio only its moov box tells. The host reads more of a
+stretch only when its start shows no MPEG frame (64 KB, then 1 MB past
+the zero bytes it starts with), and with `--deep` sends Roc all of a
+stretch (up to 256 MB) when its stream's length would be estimated (no
+info frame, or one that miscounts the audio), so Roc walks its frames.
+A WAV file of PCM sound or an AIFF file has no audio object.
 
 `Find` looks for, in order: stacked ID3v2 tags at the start (and one more
 after a gap of up to 4 KB), an APE header or FLAC metadata or an MP4 `moov`
@@ -284,9 +288,9 @@ the JSON, in `host/tag.go`: `problems()` and `notes()`.
   stored compressed or encrypted (kept, not decoded), a picture frame that
   runs past its image's end (an older tag's frames buried after it; the
   host reads a picture frame whole only when its last bytes aren't an image
-  end marker), MP3 audio that runs past what its info frame counts (the
-  `audio` object's `info_frame`, as in a joined file). Notes never change
-  the exit status.
+  end marker), MP3 audio that runs past what its info frame counts or
+  ends short of it (the `audio` object's `info_frame`, as in a joined file
+  or a cut download). Notes never change the exit status.
 
 A new check goes in one or the other by that test: would a careful tagger
 have written this? If not, it's a problem.

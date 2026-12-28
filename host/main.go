@@ -35,7 +35,7 @@ file. NO_COLOR set to anything turns the color off.
   --check   print nothing for good files, "FILE: problems" for the rest
   --notes   with --check, also list notes that aren't problems: tags in odd
             places, frames stored compressed or encrypted, audio running past
-            what its info frame counts (exit status unchanged)
+            or short of what its info frame counts (exit status unchanged)
   -0        file list on stdin is NUL-separated (found by itself too)
   -h        this help
 
