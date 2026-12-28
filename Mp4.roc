@@ -380,7 +380,7 @@ Mp4 :: [].{
 			grouping: text("\u(a9)grp"),
 			work: text("\u(a9)wrk"),
 			movement_name: text("\u(a9)mvn"),
-			movement: Model.position_of(Mp4.first_number(items, "\u(a9)mvi"), Mp4.first_number(items, "\u(a9)mvc")),
+			movement: Model.position_of(Mp4.unset_zero(Mp4.first_number(items, "\u(a9)mvi")), Mp4.unset_zero(Mp4.first_number(items, "\u(a9)mvc"))),
 			pictures: items.keep_if(|i| i.id == "covr").join_map(|i| i.values).count_if(
 				|v| match v {
 					Image(_, _, _) => True
@@ -454,6 +454,13 @@ Mp4 :: [].{
 				},
 			)
 			.first() ?? Missing
+
+	## A number where 0 means not set, as iTunes writes empty movement atoms.
+	unset_zero : Model.Opt(U64) -> Model.Opt(U64)
+	unset_zero = |n| match n {
+		Known(0) => Missing
+		_ => n
+	}
 
 	nonzero : U64 -> Model.Opt(U64)
 	nonzero = |n| if (n == 0) Missing else Known(n)
