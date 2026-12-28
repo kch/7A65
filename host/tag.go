@@ -95,10 +95,23 @@ type Fix struct {
 	How   string `json:"how"`
 }
 
-// Repair is how a frame's text was fixed from what the tag declared.
-type Repair struct {
-	Raw string `json:"raw"`
-	How string `json:"how"`
+// TextValue is one value of a text frame. A repaired value also carries
+// the text as the tag's declared encoding reads it, the stored bytes in hex,
+// and the fix.
+type TextValue struct {
+	Text   string `json:"text"`
+	Stored string `json:"stored"`
+	Bytes  string `json:"bytes"`
+	Fix    string `json:"fix"`
+}
+
+// texts is the text of each value.
+func texts(values []TextValue) []string {
+	out := make([]string, len(values))
+	for i, v := range values {
+		out[i] = v.Text
+	}
+	return out
 }
 
 // Raw is a clean field the tag held but that isn't usable: its raw text.
@@ -111,27 +124,26 @@ type Raw struct {
 // comment or metadata block of a FLAC file. Which fields are set depends on
 // Type.
 type Frame struct {
-	ID          string   `json:"id"`
-	Size        int64    `json:"size"`
-	Flags       []string `json:"flags"`
-	Warnings    []string `json:"warnings"`
-	Fixed       []Repair `json:"fixed"`
-	Type        string   `json:"type"`
-	Values      []string `json:"values"`
-	Desc        *string  `json:"desc"`
-	Lang        string   `json:"lang"`
-	Text        string   `json:"text"`
-	Mime        string   `json:"mime"`
-	PictureType *uint64  `json:"picture_type"`
-	PictureName string   `json:"picture_name"`
-	DataSize    *uint64  `json:"data_size"`
-	URL         string   `json:"url"`
-	Email       string   `json:"email"`
-	Rating      *uint64  `json:"rating"`
-	Count       *uint64  `json:"count"`
-	Owner       string   `json:"owner"`
-	File        string   `json:"file"`
-	Preview     string   `json:"preview"`
+	ID          string      `json:"id"`
+	Size        int64       `json:"size"`
+	Flags       []string    `json:"flags"`
+	Warnings    []string    `json:"warnings"`
+	Type        string      `json:"type"`
+	Values      []TextValue `json:"values"`
+	Desc        *string     `json:"desc"`
+	Lang        string      `json:"lang"`
+	Text        string      `json:"text"`
+	Mime        string      `json:"mime"`
+	PictureType *uint64     `json:"picture_type"`
+	PictureName string      `json:"picture_name"`
+	DataSize    *uint64     `json:"data_size"`
+	URL         string      `json:"url"`
+	Email       string      `json:"email"`
+	Rating      *uint64     `json:"rating"`
+	Count       *uint64     `json:"count"`
+	Owner       string      `json:"owner"`
+	File        string      `json:"file"`
+	Preview     string      `json:"preview"`
 	// A compressed frame's zlib stream, for whoever wants to inflate it.
 	DataBase64       string  `json:"data_base64"`
 	DecompressedSize *uint64 `json:"decompressed_size"`

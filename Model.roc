@@ -45,9 +45,31 @@ Model :: [].{
 		UnitRemoved => "unit-removed"
 	}
 
-	## A repair made while reading a value: the text as the tag declared it,
-	## and how it was fixed.
-	Repair : { raw : Str, how : Fix }
+	## A repair made while reading one text value: the text the fix started
+	## from, which is the tag's declared encoding's reading of it except where
+	## a reader says otherwise, the bytes the tag stores, and how it was fixed.
+	Repair : { stored : Str, bytes : List(U8), how : Fix }
+
+	## One text value as read, with its repair when reading it took one.
+	TextValue : { text : Str, repair : Opt(Repair) }
+
+	## A text value that needed no repair.
+	plain : Str -> TextValue
+	plain = |value| { text: value, repair: Missing }
+
+	## The text of each value.
+	texts_of : List(TextValue) -> List(Str)
+	texts_of = |values| values.map(|v| v.text)
+
+	## The repairs among the values, in order.
+	repairs : List(TextValue) -> List(Repair)
+	repairs = |values|
+		values.keep_oks(
+			|v| match v.repair {
+				Known(r) => Ok(r)
+				Missing => Err(Unrepaired)
+			},
+		)
 
 	# The tag as read: its kind, its frames as stored.
 
@@ -76,12 +98,12 @@ Model :: [].{
 
 	## One frame of an ID3v2 tag, or one field of a fixed-layout tag. A frame
 	## that could not be read keeps its ID and size, with warnings saying why.
-	Frame : { id : Str, size : U64, flags : List(Str), warnings : List(Str), fixed : List(Repair), body : Body }
+	Frame : { id : Str, size : U64, flags : List(Str), warnings : List(Str), body : Body }
 
 	## What a frame holds, by what its ID says it is.
 	Body : [
-		Text(List(Str)),
-		UserText({ desc : Str, values : List(Str) }),
+		Text(List(TextValue)),
+		UserText({ desc : Str, values : List(TextValue) }),
 		Comment(Note),
 		Lyrics(Note),
 		Picture({ mime : Str, kind : U32, desc : Str, size : U64, data : List(U8) }),
@@ -90,7 +112,7 @@ Model :: [].{
 		Popularimeter({ email : Str, rating : U8, count : U64 }),
 		Owned({ owner : Str, size : U64, preview : Str }),
 		Object({ mime : Str, file : Str, desc : Str, size : U64 }),
-		Field(Str),
+		Field(TextValue),
 		## A frame stored zlib-compressed, kept as stored for whoever wants to
 		## inflate it, with the size it declares once decompressed.
 		Compressed({ decompressed : Opt(U64), data : List(U8) }),

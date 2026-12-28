@@ -179,8 +179,7 @@ Id3 :: [].{
 	read_frame : U8, Str, U64, U8, U8, List(U8), Bool -> Model.Frame
 	read_frame = |major, id, size, f1, f2, data, tag_unsync| match major {
 		2 => {
-			got = Id3.read_body(major, id, data)
-			{ id, size, flags: [], warnings: [], fixed: got.fixed, body: got.body }
+			{ id, size, flags: [], warnings: [], body: Id3.read_body(major, id, data) }
 		}
 		3 => Id3.read_v23_frame(id, size, f1, f2, data)
 		_ => Id3.read_v24_frame(id, size, f1, f2, data, tag_unsync)
@@ -200,12 +199,12 @@ Id3 :: [].{
 			(grouped, "grouped"),
 		])
 		skip = (if (compressed) 4 else 0) + (if (encrypted) 1 else 0) + (if (grouped) 1 else 0)
-		got = match (encrypted, compressed) {
-			(True, _) => { body: Encrypted, fixed: [] }
-			(_, True) => { body: Compressed({ decompressed: Known(Bytes.be32(data, 0)), data: data.drop_first(skip) }), fixed: [] }
+		body = match (encrypted, compressed) {
+			(True, _) => Encrypted
+			(_, True) => Compressed({ decompressed: Known(Bytes.be32(data, 0)), data: data.drop_first(skip) })
 			_ => Id3.read_body(3, id, data.drop_first(skip))
 		}
-		{ id, size, flags, warnings: [], fixed: got.fixed, body: got.body }
+		{ id, size, flags, warnings: [], body }
 	}
 
 	read_v24_frame : Str, U64, U8, U8, List(U8), Bool -> Model.Frame
@@ -234,18 +233,18 @@ Id3 :: [].{
 		payload = if (flagged and !raw_anyway) Id3.resync(stored) else stored
 		# The data length indicator, when given, is the size once decompressed.
 		declared = if (length_given) Known(Id3.syncsafe(data, skip - 4)) else Missing
-		got = match (encrypted, compressed) {
-			(True, _) => { body: Encrypted, fixed: [] }
-			(_, True) => { body: Compressed({ decompressed: declared, data: payload }), fixed: [] }
+		body = match (encrypted, compressed) {
+			(True, _) => Encrypted
+			(_, True) => Compressed({ decompressed: declared, data: payload })
 			_ => Id3.read_body(4, id, payload)
 		}
 		warnings = Model.texts_if([(raw_anyway, "unsynchronization flag set, but the data was written raw; read as stored")])
-		{ id, size, flags, warnings, fixed: got.fixed, body: got.body }
+		{ id, size, flags, warnings, body }
 	}
 
-	## A text frame's body read with its values checked and repaired, with
-	## the repairs; Err for frames that aren't plain text.
-	repaired_body : U8, Str, List(U8) -> Try({ body : Model.Body, fixed : List(Model.Repair) }, [NotText])
+	## A text frame's body read with its values checked and repaired; Err for
+	## frames that aren't plain text.
+	repaired_body : U8, Str, List(U8) -> Try(Model.Body, [NotText])
 	repaired_body = |major, raw_id, d| {
 		id = if (major == 2) Names.v23_id(raw_id) else raw_id
 		# iTunes writes the grouping and the movement in text frames whose IDs
@@ -257,32 +256,34 @@ Id3 :: [].{
 			Ok(first) if enc == 1 and first.starts_with([0xFE, 0xFF]) => 2
 			_ => enc
 		}
-		values = raw.map_with_index(|v, i| Id3.decode_checked(v, if (i == 0) enc else rest_enc, major))
-		Ok({ body: Text(values.map(|r| r.text)), fixed: values.keep_oks(|r| match r.repair { Known(fix) => Ok(fix), Missing => Err(None) }) })
+		Ok(Text(raw.map_with_index(|v, i| Id3.decode_checked(v, if (i == 0) enc else rest_enc, major))))
 	}
 
 	## Text in its declared encoding, checked, and repaired when the bytes
 	## show the declaration was wrong: Latin-1 that is really UTF-8 or
 	## Windows-1252, UTF-16 without a byte order mark, UTF-8 marked in
 	## ID3v2.3 (which allows only Latin-1 and UTF-16), and UTF-8 encoded
-	## twice. The repair says what the declared reading was and how it was
-	## fixed.
-	decode_checked : List(U8), U8, U8 -> { text : Str, repair : Model.Opt(Model.Repair) }
+	## twice. The repair keeps the stored bytes and the declared reading, and
+	## says how it was fixed. UTF-8 encoded twice in a field already read as
+	## UTF-8 keeps that UTF-8 reading as its stored text, since the double
+	## encoding is undone from it.
+	decode_checked : List(U8), U8, U8 -> Model.TextValue
 	decode_checked = |b, enc, major| {
 		declared = Id3.decode(b, enc)
+		repaired = |text, how| { text, repair: Known({ stored: declared, bytes: b, how }) }
 		first = match enc {
 			0 if b.any(|x| x >= 0x80) =>
 				match Str.from_utf8(b) {
-					Ok(text) => { text, repair: Known({ raw: declared, how: Utf8AsLatin1 }) }
-					Err(_) if b.any(|x| x >= 0x80 and x <= 0x9F) => { text: Bytes.windows1252(b), repair: Known({ raw: declared, how: Windows1252AsLatin1 }) }
-					Err(_) => { text: declared, repair: Missing }
+					Ok(text) => repaired(text, Utf8AsLatin1)
+					Err(_) if b.any(|x| x >= 0x80 and x <= 0x9F) => repaired(Bytes.windows1252(b), Windows1252AsLatin1)
+					Err(_) => Model.plain(declared)
 				}
-			1 if b.len() >= 2 and !b.starts_with([0xFF, 0xFE]) and !b.starts_with([0xFE, 0xFF]) => { text: declared, repair: Known({ raw: declared, how: Utf16WithoutBom }) }
-			3 if major < 4 => { text: declared, repair: Known({ raw: declared, how: Utf8InId3v23 }) }
-			_ => { text: declared, repair: Missing }
+			1 if b.len() >= 2 and !b.starts_with([0xFF, 0xFE]) and !b.starts_with([0xFE, 0xFF]) => repaired(declared, Utf16WithoutBom)
+			3 if major < 4 => repaired(declared, Utf8InId3v23)
+			_ => Model.plain(declared)
 		}
 		match Bytes.undo_double_utf8(first.text) {
-			Ok(fixed) => { text: fixed, repair: Known({ raw: first.text, how: DoubleEncodedUtf8 }) }
+			Ok(fixed) => { text: fixed, repair: Known({ stored: first.text, bytes: b, how: DoubleEncodedUtf8 }) }
 			Err(_) => first
 		}
 	}
@@ -298,9 +299,9 @@ Id3 :: [].{
 	looks_unsynchronized = |b| !List.map2(b, b.drop_first(1), |prev, x| prev == 0xFF and x >= 0xE0).contains(True)
 
 	## The body of one frame, by what the frame ID says it holds.
-	read_body : U8, Str, List(U8) -> { body : Model.Body, fixed : List(Model.Repair) }
+	read_body : U8, Str, List(U8) -> Model.Body
 	read_body = |major, raw_id, d| {
-		Id3.repaired_body(major, raw_id, d) ?? { body: Id3.plain_body(major, raw_id, d), fixed: [] }
+		Id3.repaired_body(major, raw_id, d) ?? Id3.plain_body(major, raw_id, d)
 	}
 
 	## The body of a frame that holds no text needing repair.
@@ -317,9 +318,9 @@ Id3 :: [].{
 			}
 			"TXXX" => {
 				desc = Id3.take_term(d, 1, enc)
-				UserText({ desc: Id3.decode(desc.value, enc), values: Id3.text_values(d.drop_first(desc.next), enc) })
+				UserText({ desc: Id3.decode(desc.value, enc), values: Id3.text_values(d.drop_first(desc.next), enc).map(Model.plain) })
 			}
-			_ if id.starts_with("T") => Text(Id3.text_values(d.drop_first(1), enc))
+			_ if id.starts_with("T") => Text(Id3.text_values(d.drop_first(1), enc).map(Model.plain))
 			"COMM" => Comment(Id3.read_note(d, enc))
 			"USLT" => Lyrics(Id3.read_note(d, enc))
 			"APIC" => {
@@ -374,7 +375,7 @@ Id3 :: [].{
 		track = Bytes.byte(b, 126).to_u64()
 		genre_number = Bytes.byte(b, 127).to_u64()
 		genre = if (genre_number == 255) "" else Names.genre(genre_number) ?? ""
-		plain = |id, value| { id, size: 0, flags: [], warnings: [], fixed: [], body: Field(value) }
+		plain = |id, value| { id, size: 0, flags: [], warnings: [], body: Field(Model.plain(value)) }
 		frames =
 			[Id3.v1_frame("title", title), Id3.v1_frame("artist", artist), Id3.v1_frame("album", album), Id3.v1_frame("year", year), Id3.v1_frame("comment", comment)]
 				.concat(if (v11) [plain("track", track.to_str())] else [])
@@ -415,7 +416,7 @@ Id3 :: [].{
 		genre = Id3.v1_text(b, 185, 30)
 		start = Id3.v1_text(b, 215, 6)
 		end = Id3.v1_text(b, 221, 6)
-		plain = |id, value| { id, size: 0, flags: [], warnings: [], fixed: [], body: Field(value) }
+		plain = |id, value| { id, size: 0, flags: [], warnings: [], body: Field(Model.plain(value)) }
 		{
 			kind: EnhancedTag,
 			size: b.len(),
@@ -445,18 +446,19 @@ Id3 :: [].{
 	## repaired as in ID3v2. A field cut at its fixed width can end partway
 	## through a UTF-8 character, which would make the rest look like
 	## Windows-1252, so a cut-off character at the end is dropped first.
-	v1_text : List(U8), U64, U64 -> { text : Str, repair : Model.Opt(Model.Repair) }
+	v1_text : List(U8), U64, U64 -> Model.TextValue
 	v1_text = |b, start, len| {
 		field = b.sublist({ start, len }).keep_until(|x| x == 0)
 		# Only a field that fills its width can have been cut.
 		whole = if (field.len() == len) Id3.whole_utf8(field) else field
 		checked = Id3.decode_checked(whole, 0, 3)
-		raw = Bytes.latin1(Id3.without_trailing_spaces(field))
+		bytes = Id3.without_trailing_spaces(field)
+		stored = Bytes.latin1(bytes)
 		{
 			text: checked.text.trim_end(),
 			repair: match (checked.repair, whole.len() < field.len()) {
-				(Known(r), _) => Known({ ..r, raw })
-				(Missing, True) => Known({ raw, how: Utf8AsLatin1 })
+				(Known(r), _) => Known({ stored, bytes, how: r.how })
+				(Missing, True) => Known({ stored, bytes, how: Utf8AsLatin1 })
 				(Missing, False) => Missing
 			},
 		}
@@ -496,24 +498,14 @@ Id3 :: [].{
 	}
 
 	## A frame for one fixed text field, with its repair.
-	v1_frame : Str, { text : Str, repair : Model.Opt(Model.Repair) } -> Model.Frame
-	v1_frame = |id, t| {
-		id,
-		size: 0,
-		flags: [],
-		warnings: [],
-		fixed: match t.repair {
-			Known(r) => [r]
-			Missing => []
-		},
-		body: Field(t.text),
-	}
+	v1_frame : Str, Model.TextValue -> Model.Frame
+	v1_frame = |id, t| { id, size: 0, flags: [], warnings: [], body: Field(t) }
 
 	## The clean value of one fixed text field: missing when empty, fixed when
 	## repaired.
-	v1_field : { text : Str, repair : Model.Opt(Model.Repair) } -> Model.Field(Str)
+	v1_field : Model.TextValue -> Model.Field(Str)
 	v1_field = |t| match (Model.text(t.text), t.repair) {
-		(Known(value), Known(r)) => Fixed({ value, raw: r.raw, how: r.how })
+		(Known(value), Known(r)) => Fixed({ value, raw: r.stored, how: r.how })
 		(f, _) => f
 	}
 
@@ -571,9 +563,10 @@ Id3 :: [].{
 		found = frames.keep_if(|f| ids.contains(f.id)).find_first(|f| Id3.text_of(f).map_ok(|v| Model.joined(v) != "") ?? False)
 		match found {
 			Ok(f) => {
-				value = Model.joined(Id3.text_of(f) ?? [])
-				match f.fixed.first() {
-					Ok(repair) => Fixed({ value, raw: repair.raw, how: repair.how })
+				values = Id3.values_of(f) ?? []
+				value = Model.joined(Model.texts_of(values))
+				match Model.repairs(values).first() {
+					Ok(repair) => Fixed({ value, raw: repair.stored, how: repair.how })
 					Err(_) => Known(value)
 				}
 			}
@@ -593,18 +586,22 @@ Id3 :: [].{
 		Model.opt(
 			frames
 				.keep_oks(|f| match f.body {
-					UserText({ desc: d, values }) if d.with_ascii_lowercased() == desc => Ok(Model.joined(values))
+					UserText({ desc: d, values }) if d.with_ascii_lowercased() == desc => Ok(Model.joined(Model.texts_of(values)))
 					_ => Err(NotIt)
 				})
 				.find_first(|v| v != ""),
 		)
 
 	## A text frame's values.
-	text_of : Model.Frame -> Try(List(Str), [NotText])
-	text_of = |f| match f.body {
+	values_of : Model.Frame -> Try(List(Model.TextValue), [NotText])
+	values_of = |f| match f.body {
 		Text(values) => Ok(values)
 		_ => Err(NotText)
 	}
+
+	## A text frame's values, as text.
+	text_of : Model.Frame -> Try(List(Str), [NotText])
+	text_of = |f| Id3.values_of(f).map_ok(Model.texts_of)
 
 	## TDRC in ID3v2.4; TYER with TDAT (DDMM) in ID3v2.3 and 2.2.
 	date_of : List(Model.Frame) -> Model.Opt(Str)
@@ -865,7 +862,7 @@ expect {
 		and Model.date_text(c) == Known("1999-12-24")
 		and Model.clean_year(c) == Known(1999)
 		and c.rating == Known(Popm(196))
-		and (t.frames.get(9) ?? { id: "", size: 0, flags: [], warnings: [], fixed: [], body: Encrypted }).body == Picture({ mime: "image/png", kind: 3, desc: "front", size: 4, data: [1, 2, 3, 4] })
+		and (t.frames.get(9) ?? { id: "", size: 0, flags: [], warnings: [], body: Encrypted }).body == Picture({ mime: "image/png", kind: 3, desc: "front", size: 4, data: [1, 2, 3, 4] })
 		and t.clean.pictures == 1
 }
 
@@ -883,7 +880,7 @@ expect {
 	size = frames.len()
 	tag = [0x49, 0x44, 0x33, 4, 0, 0].concat(ss(size)).concat(frames)
 	t = Id3.read(tag)
-	txxx = (t.frames.get(3) ?? { id: "", size: 0, flags: [], warnings: [], fixed: [], body: Encrypted })
+	txxx = (t.frames.get(3) ?? { id: "", size: 0, flags: [], warnings: [], body: Encrypted })
 	t.kind == Id3v2({ major: 4, revision: 0 })
 		and t.clean.artist == Known("One; Two")
 		and Model.date_text(t.clean) == Known("2001-02-03")
@@ -917,7 +914,7 @@ expect {
 	frames = "TIT2".to_utf8().concat([0, 0, 0, 200, 0, 0, 0]).concat("Cut".to_utf8())
 	tag = [0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames)
 	t = Id3.read(tag)
-	f = (t.frames.get(0) ?? { id: "", size: 0, flags: [], warnings: [], fixed: [], body: Encrypted })
+	f = (t.frames.get(0) ?? { id: "", size: 0, flags: [], warnings: [], body: Encrypted })
 	f.warnings != [] and t.clean.title == Known("Cut")
 }
 
@@ -998,13 +995,13 @@ expect {
 # A repaired field is in the clean record, and `fixed` names the repair.
 
 # Latin-1 text holding Windows-1252 quotes is repaired, and says so.
-expect Id3.decode_checked([0x93, 0x48, 0x69, 0x94], 0, 3) == { text: "\u(201C)Hi\u(201D)", repair: Known({ raw: "\u(93)Hi\u(94)", how: Windows1252AsLatin1 }) }
+expect Id3.decode_checked([0x93, 0x48, 0x69, 0x94], 0, 3) == { text: "\u(201C)Hi\u(201D)", repair: Known({ stored: "\u(93)Hi\u(94)", bytes: [0x93, 0x48, 0x69, 0x94], how: Windows1252AsLatin1 }) }
 
 # Latin-1 text that is valid UTF-8 is read as UTF-8.
-expect Id3.decode_checked("caf\u(e9)".to_utf8(), 0, 3) == { text: "caf\u(e9)", repair: Known({ raw: "caf\u(c3)\u(a9)", how: Utf8AsLatin1 }) }
+expect Id3.decode_checked("caf\u(e9)".to_utf8(), 0, 3) == { text: "caf\u(e9)", repair: Known({ stored: "caf\u(c3)\u(a9)", bytes: [0x63, 0x61, 0x66, 0xC3, 0xA9], how: Utf8AsLatin1 }) }
 
 # UTF-8 encoded twice is undone.
-expect Id3.decode_checked("caf\u(c3)\u(a9)".to_utf8(), 3, 4) == { text: "caf\u(e9)", repair: Known({ raw: "caf\u(c3)\u(a9)", how: DoubleEncodedUtf8 }) }
+expect Id3.decode_checked("caf\u(c3)\u(a9)".to_utf8(), 3, 4) == { text: "caf\u(e9)", repair: Known({ stored: "caf\u(c3)\u(a9)", bytes: [0x63, 0x61, 0x66, 0xC3, 0x83, 0xC2, 0xA9], how: DoubleEncodedUtf8 }) }
 
 # Plain ASCII and correctly declared text need no repair.
 expect Id3.decode_checked("Plain".to_utf8(), 0, 3).repair == Missing and Id3.decode_checked("caf\u(e9)".to_utf8(), 3, 4).repair == Missing
@@ -1015,6 +1012,28 @@ expect {
 	frames = frame("TIT2", [0, 0x93, 0x48, 0x69, 0x94])
 	t = Id3.read([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames))
 	t.clean.title == Fixed({ value: "\u(201C)Hi\u(201D)", raw: "\u(93)Hi\u(94)", how: Windows1252AsLatin1 })
+}
+
+# Each value of a text frame carries its own repair: the declared reading, the
+# stored bytes and the fix. A value that needed none carries no repair.
+expect {
+	frame = |id, body| id.to_utf8().concat([0, 0, 0, body.len().to_u8_wrap(), 0, 0]).concat(body)
+	frames = frame("TPE1", [0].concat("Plain".to_utf8()).concat([0, 0x53, 0x75, 0xC3, 0xB8]))
+	t = Id3.read([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames))
+	match t.frames.first() {
+		Ok(f) => f.body == Text([Model.plain("Plain"), { text: "Su\u(f8)", repair: Known({ stored: "Su\u(c3)\u(b8)", bytes: [0x53, 0x75, 0xC3, 0xB8], how: Utf8AsLatin1 }) }])
+		Err(_) => False
+	}
+}
+
+# An ID3v1 field's repair keeps the field's bytes, trailing spaces dropped.
+expect {
+	title = [0x4D, 0x6F, 0x69, 0x85, 0x20]
+	t = Id3.read("TAG".to_utf8().concat(title).concat(List.repeat(0, 25 + 30 + 30 + 4 + 30)).append(255))
+	match t.frames.first() {
+		Ok(f) => f.body == Field({ text: "Moi\u(2026)", repair: Known({ stored: "Moi\u(85)", bytes: [0x4D, 0x6F, 0x69, 0x85], how: Windows1252AsLatin1 }) })
+		Err(_) => False
+	}
 }
 
 # With GRP1 (iTunes 12.5 and later) TIT1 is the work; without it, the grouping.

@@ -126,6 +126,10 @@ Bytes :: [].{
 		if (d.len() > 16) "${out} ..." else out
 	}
 
+	## Every byte as two lowercase hex digits, with nothing between them.
+	hex_all : List(U8) -> Str
+	hex_all = |d| Str.join_with(d.map(Bytes.hex_byte), "")
+
 	## One byte as two lowercase hex digits.
 	hex_byte : U8 -> Str
 	hex_byte = |x| {
@@ -141,6 +145,7 @@ expect Bytes.byte([1], 5) == 0
 expect Bytes.sat_sub(2, 5) == 0
 expect Bytes.latin1([0x63, 0x61, 0x66, 0xE9]) == "caf\u(e9)"
 expect Bytes.hex([0, 255, 16]) == "00 ff 10"
+expect Bytes.hex_all([0x52, 0xC3, 0xB8, 0x0A]) == "52c3b80a" and Bytes.hex_all([]) == ""
 expect Bytes.windows1252([0x93, 0x41, 0x94, 0x80]) == "\u(201C)A\u(201D)\u(20AC)"
 expect Bytes.latin1_bytes("caf\u(e9)") == Ok([0x63, 0x61, 0x66, 0xE9])
 expect Bytes.latin1_bytes("\u(201C)").is_err()

@@ -100,12 +100,12 @@ Ape :: [].{
 			((kind == 0 or kind == 2) and !utf8 and number != 1000, "not valid UTF-8, read as Latin-1"),
 			(kind == 3, "reserved item type, shown as binary"),
 		])
-		frame = |more_flags, body| { id: Bytes.latin1(key_bytes), size, flags: flags.concat(more_flags), warnings: notes, fixed: [], body }
+		frame = |more_flags, body| { id: Bytes.latin1(key_bytes), size, flags: flags.concat(more_flags), warnings: notes, body }
 		next = data_start + size
 		match kind {
 			0 => {
 				values = Ape.split_values(data)
-				Read({ frame: frame([], Text(values)), keyed: [{ key, values }] }, next)
+				Read({ frame: frame([], Text(values.map(Model.plain))), keyed: [{ key, values }] }, next)
 			}
 			2 => Read({ frame: frame(["external"], Url(Ape.text(data))), keyed: [] }, next)
 			_ if key.starts_with("cover art") => Read({ frame: frame(["binary"], Ape.cover(key, data)), keyed: [{ key, values: [] }] }, next)

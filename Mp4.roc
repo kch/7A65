@@ -258,7 +258,7 @@ Mp4 :: [].{
 	frames_of : Item -> List(Model.Frame)
 	frames_of = |item| {
 		flags = item.types.map(Mp4.type_name)
-		frame = |body| { id: item.id, size: item.size, flags, warnings: item.warnings, fixed: [], body }
+		frame = |body| { id: item.id, size: item.size, flags, warnings: item.warnings, body }
 		texts = item.values.map(|v| Mp4.value_text(item.id, v))
 		joined = Str.join_with(texts, "; ")
 		if item.id == "covr" and !item.values.is_empty() {
@@ -271,10 +271,10 @@ Mp4 :: [].{
 		}
 		if item.values.is_empty() return [frame(Unknown({ preview: item.contents }))]
 		body = match item.id {
-			"----" => UserText({ desc: item.desc, values: texts })
+			"----" => UserText({ desc: item.desc, values: texts.map(Model.plain) })
 			"\u(a9)cmt" => Comment({ lang: "", desc: "", text: joined })
 			"\u(a9)lyr" => Lyrics({ lang: "", desc: "", text: joined })
-			_ => Text(texts)
+			_ => Text(texts.map(Model.plain))
 		}
 		[frame(body)]
 	}
@@ -554,12 +554,12 @@ expect {
 	bodies = t.frames.map(|f| f.body)
 	ids = t.frames.map(|f| f.id)
 	ids == ["\u(a9)nam", "gnre", "covr", "----"]
-		and bodies.get(0) == Ok(Text(["T"]))
-		and bodies.get(1) == Ok(Text(["18 Rock"]))
+		and bodies.get(0) == Ok(Text([Model.plain("T")]))
+		and bodies.get(1) == Ok(Text([Model.plain("18 Rock")]))
 		and bodies.get(2) == Ok(Picture({ mime: "image/png", kind: 3, desc: "", size: 5, data: [0x89, 0x50, 0x4E, 0x47, 9] }))
-		and bodies.get(3) == Ok(UserText({ desc: "com.apple.iTunes:initialkey", values: ["Am"] }))
+		and bodies.get(3) == Ok(UserText({ desc: "com.apple.iTunes:initialkey", values: [Model.plain("Am")] }))
 		and t.clean.key == Model.key_from(Known("Am"))
-		and (t.frames.get(2) ?? { id: "", size: 0, flags: [], warnings: [], fixed: [], body: Unknown({ preview: "" }) }).flags == ["png"]
+		and (t.frames.get(2) ?? { id: "", size: 0, flags: [], warnings: [], body: Unknown({ preview: "" }) }).flags == ["png"]
 }
 
 # QuickTime-style meta, with no version and flags before hdlr.
@@ -626,5 +626,5 @@ expect {
 			.concat(box("covr".to_utf8(), data(13, [0xFF, 0xD8]).concat(data(14, [0x89, 0x50, 0x4E, 0x47]))))
 	t = Mp4.read(moov_with(items))
 	t.frames.map(|f| f.flags) == [["utf-8"], ["jpeg"], ["png"]]
-		and t.frames.map(|f| f.body).get(0) == Ok(Text([""]))
+		and t.frames.map(|f| f.body).get(0) == Ok(Text([Model.plain("")]))
 }

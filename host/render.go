@@ -138,9 +138,9 @@ func frameText(f Frame) string {
 	quote := func(s string) string { return strconv.Quote(s) }
 	switch f.Type {
 	case "text", "field":
-		return strings.Join(f.Values, " / ")
+		return strings.Join(texts(f.Values), " / ")
 	case "user-text":
-		return quote(str(f.Desc)) + ": " + strings.Join(f.Values, " / ")
+		return quote(str(f.Desc)) + ": " + strings.Join(texts(f.Values), " / ")
 	case "comment", "lyrics":
 		s := ""
 		if f.Lang != "" {

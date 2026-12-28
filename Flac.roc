@@ -67,7 +67,7 @@ Flac :: [].{
 	block_frames : Block -> List(Model.Frame)
 	block_frames = |b| {
 		short = Model.texts_if([(b.len > b.room, "block says ${b.len.to_str()} bytes, ${b.room.to_str()} left in the metadata")])
-		frame = |warnings, body| { id: Flac.block_name(b.kind), size: b.len, flags: [], warnings: short.concat(warnings), fixed: [], body }
+		frame = |warnings, body| { id: Flac.block_name(b.kind), size: b.len, flags: [], warnings: short.concat(warnings), body }
 		match b.kind {
 			0 => {
 				info = Flac.read_streaminfo(b.data)
@@ -77,7 +77,7 @@ Flac :: [].{
 			2 => [frame([], Unknown({ preview: Flac.peek(b.data.take_first(4)) }))]
 			4 => {
 				block = Flac.read_comments(b.data)
-				[frame(block.warnings, Text([block.vendor]))].concat(block.comments.map(|c| c.frame))
+				[frame(block.warnings, Text([Model.plain(block.vendor)]))].concat(block.comments.map(|c| c.frame))
 			}
 			6 => {
 				pic = Flac.read_picture(b.data)
@@ -118,7 +118,7 @@ Flac :: [].{
 				"channels=${channels.to_str()}",
 				"bits=${bits.to_str()}",
 				"frames=${frames.to_str()}",
-			]),
+			].map(Model.plain)),
 		}
 	}
 
@@ -164,11 +164,11 @@ Flac :: [].{
 			if (picture)
 				Unknown({ preview: "base64 picture, not decoded" })
 			else
-				Text([value.text])
+				Text([Model.plain(value.text)])
 		{
 			key: upper,
 			value: if (picture) "" else value.text.trim(),
-			frame: { id: key.text, size: len, flags: [], warnings: cut.concat(split.warnings).concat(bad), fixed: [], body },
+			frame: { id: key.text, size: len, flags: [], warnings: cut.concat(split.warnings).concat(bad), body },
 		}
 	}
 
@@ -377,7 +377,7 @@ expect {
 expect {
 	t = Flac.read("fLaC".to_utf8().concat(Flac.sample_block(0, True, Flac.sample_streaminfo)))
 	match t.frames.first() {
-		Ok(f) => f.body == Text(["sample_rate=44100", "channels=2", "bits=16", "frames=1000000"]) and t.warnings == []
+		Ok(f) => f.body == Text(["sample_rate=44100", "channels=2", "bits=16", "frames=1000000"].map(Model.plain)) and t.warnings == []
 		Err(_) => False
 	}
 }

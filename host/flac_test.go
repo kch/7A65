@@ -68,7 +68,7 @@ func TestFLACBetweenID3Tags(t *testing.T) {
 	if c := f.Clean; str(c.Title) != "Flac Title" || num(c.Track) != 2 || num(c.TrackTotal) != 9 || c.Pictures != 2 {
 		t.Errorf("clean %+v", c)
 	}
-	if got := strings.Join(f.Frames[0].Values, " "); got != "sample_rate=44100 channels=2 bits=16 frames=1000000" {
+	if got := strings.Join(texts(f.Frames[0].Values), " "); got != "sample_rate=44100 channels=2 bits=16 frames=1000000" {
 		t.Errorf("streaminfo %q", got)
 	}
 	if len(f.Warnings) != 0 || len(r.Notes) != 0 {

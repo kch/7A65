@@ -42,7 +42,7 @@ Lyrics3 :: [].{
 			size: bytes.len(),
 			flags: [],
 			warnings: [],
-			frames: [{ id: "LYR", size: lyrics.len(), flags: [], warnings: [], fixed: [], body: Text([Bytes.latin1(lyrics)]) }],
+			frames: [{ id: "LYR", size: lyrics.len(), flags: [], warnings: [], body: Text([Model.plain(Bytes.latin1(lyrics))]) }],
 			clean: Lyrics3.clean([{ id: "LYR", value: Bytes.latin1(lyrics) }]),
 		}
 	}
@@ -68,7 +68,7 @@ Lyrics3 :: [].{
 	}
 
 	## The frame for one version 2 field.
-	frame_of = |f| { id: f.id, size: f.size, flags: [], warnings: f.notes, fixed: [], body: Text([f.value]) }
+	frame_of = |f| { id: f.id, size: f.size, flags: [], warnings: f.notes, body: Text([Model.plain(f.value)]) }
 
 	## A decimal number filling all of `b`.
 	## The tag's size field as written, for warnings.
