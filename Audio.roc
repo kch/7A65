@@ -4,8 +4,9 @@
 ## The host sends one part, or with --deep one for each stretch of audio
 ## between the tags. A part is the count of audio bytes it stands for (8
 ## bytes, big-endian), the length of the bytes that follow (4 bytes,
-## big-endian), then those bytes: a FLAC file's metadata, an MP4 file's moov
-## box, or the first kilobytes of an MPEG stream.
+## big-endian), a byte that is 1 when they are all of the stretch, as
+## --deep sends an MPEG stream, then those bytes: a FLAC file's metadata, an
+## MP4 file's moov box, or the first kilobytes of an MPEG stream.
 
 import Bytes
 import Flac
@@ -16,9 +17,13 @@ import Mpeg
 
 Audio :: [].{
 
-	## The length of a part's header: the audio byte count and the length.
+	## The length of a part's header: the audio byte count, the length and
+	## the reach byte, which is the last of them.
 	part_header : U64
-	part_header = 12
+	part_header = 13
+
+	whole_byte : U8
+	whole_byte = 1
 
 	## The JSON for a file's audio, or "" when nothing in it can be read.
 	parse : List(U8) -> Str
@@ -27,8 +32,9 @@ Audio :: [].{
 		Err(_) => ""
 	}
 
-	## One part: the audio bytes it stands for, and the bytes sent.
-	Part : { audio : U64, bytes : List(U8) }
+	## One part: the audio bytes it stands for, the bytes sent, and how much
+	## of the audio they hold.
+	Part : { audio : U64, bytes : List(U8), reach : Model.Reach }
 
 	## The parts laid end to end in the input. A part cut short keeps the
 	## bytes that came.
@@ -39,7 +45,8 @@ Audio :: [].{
 		while $pos + Audio.part_header <= input.len() {
 			start = $pos + Audio.part_header
 			len = Bytes.be32(input, $pos + 8)
-			$out = $out.append({ audio: Bytes.be64(input, $pos), bytes: input.sublist({ start, len }) })
+			reach = if (Bytes.byte(input, start - 1) == Audio.whole_byte) Whole else Start
+			$out = $out.append({ audio: Bytes.be64(input, $pos), bytes: input.sublist({ start, len }), reach })
 			$pos = start + len
 		}
 		$out
@@ -50,9 +57,9 @@ Audio :: [].{
 	## else MPEG streams, of which those holding a frame count.
 	read : List(U8) -> Try(Model.Audio, [NoAudio])
 	read = |input| match Audio.parts(input) {
-		[{ audio, bytes }] if bytes.starts_with(Flac.magic) => Flac.audio(bytes, audio).map_ok(|f| FlacStream(f)).map_err(|_| NoAudio)
+		[{ audio, bytes, .. }] if bytes.starts_with(Flac.magic) => Flac.audio(bytes, audio).map_ok(|f| FlacStream(f)).map_err(|_| NoAudio)
 		[{ bytes, .. }] if bytes.sublist({ start: 4, len: 4 }) == Mp4.moov_type => Mp4.audio(bytes).map_ok(|t| Mp4Track(t)).map_err(|_| NoAudio)
-		found => match found.keep_oks(|p| Mpeg.stream(p.audio, p.bytes)) {
+		found => match found.keep_oks(|p| Mpeg.stream(p.audio, p.bytes, p.reach)) {
 			[] => Err(NoAudio)
 			[one] => Ok(Mpeg(one))
 			[first, second, .. as rest] => Ok(Joined({ first, second, rest }))
@@ -127,25 +134,31 @@ Audio :: [].{
 	## The audio bytes a stream covers.
 	stream_bytes : Model.MpegStream -> U64
 	stream_bytes = |s| match s.length {
-		Counted({ bytes, .. }) | Sized({ bytes, .. }) | PastInfo({ bytes, .. }) => bytes
+		Counted({ bytes, .. }) | Sized({ bytes, .. }) | Walked({ bytes, .. }) | PastInfo({ bytes, .. }) => bytes
 	}
 
-	## Where an MPEG stream's numbers come from: its info frame, or its
-	## size, and with an info frame that counts less than the audio holds,
-	## what it counts.
+	## Where an MPEG stream's numbers come from: its info frame, its frames
+	## counted, or its size; with an info frame that counts less than the
+	## audio holds, what it counts; and with frames counted, the bytes in it
+	## that are not frames.
 	stream_pairs : Model.MpegStream -> List((Str, Str))
 	stream_pairs = |s| {
 		h = s.header
 		frames = match s.length {
-			Counted({ frames: n, .. }) => Known(n)
+			Counted({ frames: n, .. }) | Walked({ frames: n, .. }) => Known(n)
 			_ => Missing
 		}
 		how = match s.length {
 			Counted(_) => "xing"
+			Walked(_) => "counted"
 			_ => "estimate"
 		}
 		info_frame = match s.length {
 			PastInfo({ frames: n, counted, .. }) => [("info_frame", JsonOut.obj([("frames", JsonOut.num(n)), ("bytes", JsonOut.num(counted))]))]
+			_ => []
+		}
+		besides = match s.length {
+			Walked({ skipped, tail, .. }) => Audio.not_frames(skipped, tail)
 			_ => []
 		}
 		[
@@ -162,6 +175,20 @@ Audio :: [].{
 			.concat(Audio.known_str("encoder", s.encoder))
 			.concat([("how", JsonOut.str(how))])
 			.concat(info_frame)
+			.concat(besides)
+	}
+
+	## The bytes of a walked stream that are not its frames: those skipped
+	## between frames, and those after the last whole frame, as junk or as
+	## a frame cut short. Each is left out at 0.
+	not_frames : U64, Model.MpegTail -> List((Str, Str))
+	not_frames = |skipped, tail| {
+		(key, after) = match tail {
+			Clean => ("trailing", 0)
+			Junk(n) => ("trailing", n)
+			Cut(n) => ("truncated", n)
+		}
+		[("skipped", skipped), (key, after)].keep_if(|(_, n)| n > 0).map(|(k, n)| (k, JsonOut.num(n)))
 	}
 
 	## Streams end to end: what they share, their bit rate over all of
@@ -256,12 +283,20 @@ Audio :: [].{
 	}
 }
 
-## One part as the host sends it.
-part : U64, List(U8) -> List(U8)
-part = |audio, bytes| {
+## One part as the host sends it, with its reach byte.
+packed : U64, List(U8), U8 -> List(U8)
+packed = |audio, bytes, reach| {
 	be = |n, shifts| shifts.map(|k| U64.shr_zf_wrap(n, k).to_u8_wrap())
-	be(audio, [56, 48, 40, 32, 24, 16, 8, 0]).concat(be(bytes.len(), [24, 16, 8, 0])).concat(bytes)
+	be(audio, [56, 48, 40, 32, 24, 16, 8, 0]).concat(be(bytes.len(), [24, 16, 8, 0])).append(reach).concat(bytes)
 }
+
+## A part holding the start of its audio.
+part : U64, List(U8) -> List(U8)
+part = |audio, bytes| packed(audio, bytes, 0)
+
+## A part holding all of its audio, as --deep sends an MPEG stream.
+whole : List(U8) -> List(U8)
+whole = |bytes| packed(bytes.len(), bytes, Audio.whole_byte)
 
 ## A frame header: MPEG-1 layer III, 128 kbps, 44.1 kHz, joint stereo.
 frames_128 : U64 -> List(U8)
@@ -293,6 +328,23 @@ sample_entry = |kind, inner| box(kind, List.repeat(0, 7).concat([1]).concat(List
 expect {
 	audio = frames_128(100)
 	Audio.parse(part(audio.len(), audio)) == "{\"format\":\"mp3\",\"version\":\"MPEG-1 Layer III\",\"sample_rate\":44100,\"channels\":2,\"mode\":\"joint stereo\",\"bitrate\":128,\"vbr\":false,\"duration_ms\":2606,\"how\":\"estimate\"}"
+}
+
+# All of a stream with no info frame: its frames counted, and the bytes
+# that are not frames.
+expect {
+	audio = frames_128(100)
+	broken = frames_128(3).concat(List.repeat(0, 417)).concat(frames_128(3)).concat([0xFF, 0xFB, 0x90, 0x40, 0, 0])
+	Audio.parse(whole(audio)) == "{\"format\":\"mp3\",\"version\":\"MPEG-1 Layer III\",\"sample_rate\":44100,\"channels\":2,\"mode\":\"joint stereo\",\"bitrate\":128,\"vbr\":false,\"frames\":100,\"duration_ms\":2612,\"how\":\"counted\"}"
+		and Audio.parse(whole(broken)).ends_with("\"frames\":6,\"duration_ms\":157,\"how\":\"counted\",\"skipped\":417,\"truncated\":6}")
+}
+
+# Joined streams sent whole are each counted, and their lengths add up.
+expect {
+	json = Audio.parse(whole(frames_128(100)).concat(whole(frames_128(50))))
+	json.contains("\"duration_ms\":3918,\"streams\":[")
+		and json.contains("\"frames\":100,\"duration_ms\":2612,\"how\":\"counted\"}")
+		and json.contains("\"frames\":50,\"duration_ms\":1306,\"how\":\"counted\"}]}")
 }
 
 # Bytes holding no frame give no audio.

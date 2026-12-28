@@ -67,7 +67,7 @@ func readFileWith(path string, cover, deep bool) FileResult {
 		found = append(found, mid...)
 		slices.SortFunc(found, func(a, b regions.Region) int { return cmp.Compare(a.Offset, b.Offset) })
 	}
-	audio, err := readAudio(f, layout, found)
+	audio, err := readAudio(f, layout, found, deep)
 	if err != nil {
 		res.Error = err.Error()
 		res.exit = exitIOErr

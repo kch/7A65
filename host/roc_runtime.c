@@ -62,17 +62,29 @@ static void str_decref(RocStr s) {
 
 // A List(U8) holds no refcounted elements, so its heap header is the
 // refcount alone, one pointer-sized word before the data.
-static RocList u8_list(const uint8_t *bytes, size_t len) {
-    RocList l = {0};
-    if (len == 0) return l;
-    uint8_t *base = roc_alloc(sizeof(size_t) + len, sizeof(size_t));
-    uint8_t *data = base + sizeof(size_t);
+uint8_t *tags_list_alloc(size_t len) {
+    uint8_t *data = (uint8_t *)roc_alloc(sizeof(size_t) + len, sizeof(size_t)) + sizeof(size_t);
     ((size_t *)data)[-1] = 1;
-    memcpy(data, bytes, len);
+    return data;
+}
+
+void tags_list_free(uint8_t *data) { roc_dealloc(data - sizeof(size_t), sizeof(size_t)); }
+
+// The list of `len` bytes at `data`, from tags_list_alloc.
+static RocList list_at(uint8_t *data, size_t len) {
+    RocList l = {0};
     l.elements = data;
     l.length = len;
     l.capacity_or_alloc_ptr = len << 1;
     return l;
+}
+
+static RocList u8_list(const uint8_t *bytes, size_t len) {
+    RocList l = {0};
+    if (len == 0) return l;
+    uint8_t *data = tags_list_alloc(len);
+    memcpy(data, bytes, len);
+    return list_at(data, len);
 }
 
 // Copies a string Roc returned into a malloc'd buffer and releases it.
@@ -98,8 +110,8 @@ uint8_t *tags_parse(const uint8_t *bytes, size_t len, size_t *out_len) {
     return str_out(roc_parse(u8_list(bytes, len)), out_len); // Roc owns the list from here
 }
 
-uint8_t *tags_audio(const uint8_t *bytes, size_t len, size_t *out_len) {
-    return str_out(roc_audio(u8_list(bytes, len)), out_len); // Roc owns the list from here
+uint8_t *tags_audio(uint8_t *data, size_t len, size_t *out_len) {
+    return str_out(roc_audio(list_at(data, len)), out_len); // Roc owns the list from here
 }
 
 // Releases a List(U8): one refcount word before the data, or, for a slice,

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -97,6 +98,53 @@ func TestJoinedAudio(t *testing.T) {
 	}
 	if line := audioLine(*d); line != "MP3 128 kbps · 44.1 kHz stereo · 0:13.1 · 2 streams" {
 		t.Errorf("deep line %q", line)
+	}
+}
+
+// A stream with no info frame is estimated from its size, and with --deep
+// counted frame by frame; one with an info frame keeps its count.
+func TestCountedAudio(t *testing.T) {
+	cbr := bytes.Repeat(mpegFrame(nil), 1000)
+	path := writeFile(t, "plain.mp3", v23Tag(frame23("TIT2", text("Plain"))), cbr, []byte("junk"), v1("V1 Title", 4, 17))
+	if a := runJSON(t, path)[0].Audio; a == nil || a.How != "estimate" || a.Frames != nil {
+		t.Fatalf("audio %+v", a)
+	}
+	var out, errs bytes.Buffer
+	run([]string{"--json", "--deep", path}, &out, &errs, false)
+	var r FileResult
+	if err := json.Unmarshal(out.Bytes(), &r); err != nil {
+		t.Fatal(err)
+	}
+	if a := r.Audio; a == nil || a.How != "counted" || num(a.Frames) != 1000 || num(a.DurationMS) != 26122 || num(a.Bitrate) != 128 {
+		t.Fatalf("deep audio %+v", a)
+	}
+	if !strings.Contains(out.String(), `"how":"counted","trailing":4}`) {
+		t.Errorf("deep JSON:\n%s", out.String())
+	}
+	out.Reset()
+	run([]string{"--text", "--deep", path}, &out, &errs, false)
+	if !strings.Contains(out.String(), "  audio MP3 128 kbps · 44.1 kHz stereo · 0:26.1 (counted frame by frame)\n") {
+		t.Errorf("full view:\n%s", out.String())
+	}
+	counted := writeFile(t, "counted.mp3", stream(100))
+	out.Reset()
+	run([]string{"--json", "--deep", counted}, &out, &errs, false)
+	if !strings.Contains(out.String(), `"frames":100,"duration_ms":2612,"how":"xing"}`) {
+		t.Errorf("deep info frame JSON:\n%s", out.String())
+	}
+	if n := liveAllocs(); n != 0 {
+		t.Errorf("%d Roc allocations left", n)
+	}
+}
+
+// A buffer that can't be filled goes back to Roc's allocator.
+func TestAudioFillFails(t *testing.T) {
+	failed := errors.New("short read")
+	if raw, err := audioOf(100, func([]byte) error { return failed }); raw != nil || err != failed {
+		t.Errorf("audioOf = %q, %v", raw, err)
+	}
+	if n := liveAllocs(); n != 0 {
+		t.Errorf("%d Roc allocations left", n)
 	}
 }
 

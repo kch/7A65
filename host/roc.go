@@ -38,16 +38,23 @@ func goBytes(p unsafe.Pointer, n uint64) []byte {
 	return bytes.Clone(unsafe.Slice((*byte)(p), n))
 }
 
-// audioOf hands the packed audio parts to the Roc reader and returns its
-// JSON, empty when it found no audio.
-func audioOf(parts []byte) []byte {
-	if len(parts) == 0 {
-		return nil
+// audioOf hands n bytes of packed audio parts, which fill writes into a
+// buffer Roc then owns, to the Roc reader and returns its JSON, empty when
+// it found no audio. Filling it in place keeps a stretch of audio from
+// being copied.
+func audioOf(n int, fill func([]byte) error) ([]byte, error) {
+	if n == 0 {
+		return nil, nil
 	}
-	var n C.size_t
-	p := C.tags_audio((*C.uint8_t)(unsafe.Pointer(&parts[0])), C.size_t(len(parts)), &n)
+	data := C.tags_list_alloc(C.size_t(n))
+	if err := fill(unsafe.Slice((*byte)(unsafe.Pointer(data)), n)); err != nil {
+		C.tags_list_free(data)
+		return nil, err
+	}
+	var out C.size_t
+	p := C.tags_audio(data, C.size_t(n), &out)
 	defer C.free(unsafe.Pointer(p))
-	return goBytes(unsafe.Pointer(p), uint64(n))
+	return goBytes(unsafe.Pointer(p), uint64(out)), nil
 }
 
 // coverOf asks Roc for one tag region's cover image; nil when it has none.

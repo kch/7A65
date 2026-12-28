@@ -57,11 +57,31 @@ func (a Audio) MarshalJSON() ([]byte, error) {
 // after it that tell whether the bit rate varies.
 const audioWindow = 64 << 10
 
+// maxWalk is the longest stretch of MPEG audio --deep sends the Roc reader
+// whole, so it can count the frames of a stream with no info frame. A
+// longer one is sent as its start, like without --deep, and its length
+// estimated.
+const maxWalk = 256 << 20
+
+// partHeader is the length of a packed part's header: its audio size, its
+// length and whether it is whole.
+const partHeader = 8 + 4 + 1
+
 // audioPart is one stretch of audio for the Roc reader: the bytes of audio
-// it stands for, and the bytes sent for it.
+// it stands for, and the bytes sent for it, or, for a part sent whole, the
+// stretch, read from the file straight into the reader's buffer.
 type audioPart struct {
-	size  int64
-	bytes []byte
+	size    int64
+	bytes   []byte
+	stretch *regions.Span
+}
+
+// sent is how many bytes go to the reader for the part.
+func (p audioPart) sent() int64 {
+	if p.stretch != nil {
+		return p.stretch.Len()
+	}
+	return int64(len(p.bytes))
 }
 
 // audioSpans cuts the span between a file's end tags where tags found in
@@ -85,63 +105,96 @@ func audioSpans(between regions.Span, found []regions.Region) []regions.Span {
 	return out
 }
 
-// packAudio lays the parts end to end the way the Roc reader takes them:
-// each part's audio size in 8 bytes and its length in 4, big-endian, then
-// its bytes.
-func packAudio(parts []audioPart) []byte {
-	var b []byte
+// packedLen is the length of the parts laid end to end by packAudio.
+func packedLen(parts []audioPart) int {
+	n := 0
 	for _, p := range parts {
-		b = binary.BigEndian.AppendUint64(b, uint64(p.size))
-		b = binary.BigEndian.AppendUint32(b, uint32(len(p.bytes)))
-		b = append(b, p.bytes...)
+		n += partHeader + int(p.sent())
 	}
-	return b
+	return n
+}
+
+// packAudio lays the parts end to end in b, packedLen long, the way the
+// Roc reader takes them: each part's audio size in 8 bytes and its length
+// in 4, big-endian, a byte that is 1 when the part is whole, then its
+// bytes, a whole part's read from f. A file cut short since its layout
+// was read leaves zeros.
+func packAudio(b []byte, f io.ReaderAt, parts []audioPart) error {
+	for _, p := range parts {
+		binary.BigEndian.PutUint64(b, uint64(p.size))
+		binary.BigEndian.PutUint32(b[8:], uint32(p.sent()))
+		b[12] = 0
+		body := b[partHeader : partHeader+p.sent()]
+		if p.stretch == nil {
+			copy(body, p.bytes)
+		} else {
+			b[12] = 1
+			n, err := f.ReadAt(body, p.stretch.Start)
+			if err != nil && err != io.EOF {
+				return err
+			}
+			clear(body[n:])
+		}
+		b = b[partHeader+p.sent():]
+	}
+	return nil
 }
 
 // audioParts is what the Roc reader needs for a file's audio: a FLAC
 // file's metadata with the size of its audio frames, an MP4 file's moov
-// box, or the first bytes of each stretch of MPEG audio. found is in file
-// order; regions in the middle of the audio split it. The first stretch's
-// bytes are head when it is given, else read from the file like the rest.
-func audioParts(f io.ReaderAt, l regions.Layout, found []regions.Region, head []byte) ([]audioPart, error) {
+// box, or the first bytes of each stretch of MPEG audio, all of it with
+// deep. found is in file order; regions in the middle of the audio split
+// it. The first stretch's bytes are head when it is given, else read from
+// the file like the rest.
+func audioParts(f io.ReaderAt, l regions.Layout, found []regions.Region, head []byte, deep bool) ([]audioPart, error) {
 	if i := slices.IndexFunc(found, func(r regions.Region) bool { return r.Kind == regions.FLAC }); i >= 0 {
-		return []audioPart{{l.Between.Len(), found[i].Bytes}}, nil
+		return []audioPart{{size: l.Between.Len(), bytes: found[i].Bytes}}, nil
 	}
 	if i := slices.IndexFunc(found, func(r regions.Region) bool { return r.Kind == regions.MP4 }); i >= 0 {
-		return []audioPart{{0, found[i].Bytes}}, nil
+		return []audioPart{{bytes: found[i].Bytes}}, nil
 	}
 	var parts []audioPart
 	for _, s := range audioSpans(l.Between, found) {
+		if deep && s.Len() <= maxWalk {
+			parts = append(parts, audioPart{size: s.Len(), stretch: &s})
+			continue
+		}
 		if s.Start == l.Between.Start && head != nil {
-			parts = append(parts, audioPart{s.Len(), head[:min(int64(len(head)), s.Len())]})
+			parts = append(parts, audioPart{size: s.Len(), bytes: head[:min(int64(len(head)), s.Len())]})
 			continue
 		}
 		b := make([]byte, min(s.Len(), audioWindow))
 		if _, err := f.ReadAt(b, s.Start); err != nil && err != io.EOF {
 			return nil, err
 		}
-		parts = append(parts, audioPart{s.Len(), b})
+		parts = append(parts, audioPart{size: s.Len(), bytes: b})
 	}
 	return parts, nil
 }
 
 // readAudio asks the Roc reader about a file's audio, from the layout's
 // head first and, when that shows nothing and the audio runs past it, from
-// a longer read. It returns the reader's JSON, empty when it found no
-// audio.
-func readAudio(f io.ReaderAt, l regions.Layout, found []regions.Region) ([]byte, error) {
-	parts, err := audioParts(f, l, found, l.Head)
+// a longer read; with deep, from all of each stretch of MPEG audio. It
+// returns the reader's JSON, empty when it found no audio.
+func readAudio(f io.ReaderAt, l regions.Layout, found []regions.Region, deep bool) ([]byte, error) {
+	parts, err := audioParts(f, l, found, l.Head, deep)
 	if err != nil {
 		return nil, err
 	}
-	raw := audioOf(packAudio(parts))
-	if len(raw) > 0 || len(parts) == 0 || parts[0].size <= int64(len(parts[0].bytes)) {
-		return raw, nil
+	raw, err := askAudio(f, parts)
+	if err != nil || len(raw) > 0 || len(parts) == 0 || parts[0].size <= parts[0].sent() {
+		return raw, err
 	}
-	if parts, err = audioParts(f, l, found, nil); err != nil {
+	if parts, err = audioParts(f, l, found, nil, deep); err != nil {
 		return nil, err
 	}
-	return audioOf(packAudio(parts)), nil
+	return askAudio(f, parts)
+}
+
+// askAudio hands the parts to the Roc reader, packed in a buffer it takes
+// over, so a whole stretch is held once.
+func askAudio(f io.ReaderAt, parts []audioPart) ([]byte, error) {
+	return audioOf(packedLen(parts), func(b []byte) error { return packAudio(b, f, parts) })
 }
 
 // decodeAudio decodes the reader's JSON; nil when it found no audio.
@@ -201,6 +254,7 @@ func audioLine(a Audio) string {
 func audioSource(a Audio) string {
 	how := map[string]string{
 		"xing":       "counted by its info frame",
+		"counted":    "counted frame by frame",
 		"estimate":   "estimated from its size",
 		"moov":       "from the moov box",
 		"streaminfo": "from STREAMINFO",

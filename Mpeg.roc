@@ -1,10 +1,12 @@
 ## Reads the start of an MPEG audio stream: the first frame's header, and
-## what an info frame (Xing, Info or VBRI) and a LAME tag in it say.
+## what an info frame (Xing, Info or VBRI) and a LAME tag in it say; and,
+## given all of a stream that has no info frame, every frame header in it.
 ##
 ## The bytes are the first few kilobytes after the tags at the start of a
-## file. Junk may come before the first frame, so a frame counts only when
-## its header is fully valid and the next frame's header follows where it
-## ends. Every read is bounds-checked.
+## file, or with --deep all of a stretch of audio. Junk may come before the
+## first frame, so a frame counts only when its header is fully valid and
+## the next frame's header follows where it ends. Every read is
+## bounds-checked.
 
 import Bytes
 import Model
@@ -148,16 +150,20 @@ Mpeg :: [].{
 	same_stream : Model.MpegHeader, Model.MpegHeader -> Bool
 	same_stream = |a, b| a.version == b.version and a.layer == b.layer and a.sample_rate == b.sample_rate
 
-	## The first frame in `b`, and where it starts: a valid header with the
-	## next one of the same stream where its frame ends, or with its frame
-	## ending at the end of `b`, too near it for another header, when
-	## `whole`, `b` being all of the audio.
+	## The first frame in `b`, and where it starts.
 	first_frame : List(U8), Bool -> Try({ at : U64, header : Model.MpegHeader }, [NoFrame])
-	first_frame = |b, whole| {
-		var $i = 0
+	first_frame = |b, whole| Mpeg.frame_from(b, 0, whole, |_| True)
+
+	## The first frame in `b` at or after `from` whose header `fits`, and
+	## where it starts: a valid header with the next one of the same stream
+	## where its frame ends, or with its frame ending at the end of `b`, too
+	## near it for another header, when `whole`, `b` being all of the audio.
+	frame_from : List(U8), U64, Bool, (Model.MpegHeader -> Bool) -> Try({ at : U64, header : Model.MpegHeader }, [NoFrame])
+	frame_from = |b, from, whole, fits| {
+		var $i = from
 		while $i + Mpeg.header_len <= b.len() {
 			match Mpeg.header(b, $i) {
-				Ok(h) => {
+				Ok(h) if fits(h) => {
 					next = $i + Mpeg.frame_len(h)
 					followed = match Mpeg.header(b, next) {
 						Ok(n) => Mpeg.same_stream(h, n)
@@ -165,11 +171,46 @@ Mpeg :: [].{
 					}
 					if followed return Ok({ at: $i, header: h })
 				}
-				Err(_) => {}
+				_ => {}
 			}
 			$i = $i + 1
 		}
 		Err(NoFrame)
+	}
+
+	## A stream counted frame by frame, from the frame at `at` to the end of
+	## `b`, which holds all of the audio. Each header read gives the next
+	## frame's start, so the frames of a stream are counted without being
+	## decoded. Where no header of the stream sits, the walk goes on at the
+	## next frame `frame_from` finds and counts the bytes skipped; when there
+	## is none, the rest is junk.
+	walk : List(U8), U64, Model.MpegHeader -> { frames : U64, bytes : U64, vbr : Bool, skipped : U64, tail : Model.MpegTail }
+	walk = |b, at, first| {
+		var $pos = at
+		var $frames = 0
+		var $bytes = 0
+		var $vbr = False
+		var $skipped = 0
+		while $pos < b.len() {
+			match Mpeg.header(b, $pos) {
+				Ok(h) if Mpeg.same_stream(first, h) => {
+					len = Mpeg.frame_len(h)
+					if $pos + len > b.len() return { frames: $frames, bytes: $bytes, vbr: $vbr, skipped: $skipped, tail: Cut(b.len() - $pos) }
+					$frames = $frames + 1
+					$bytes = $bytes + len
+					$vbr = $vbr or h.kbps != first.kbps
+					$pos = $pos + len
+				}
+				_ => match Mpeg.frame_from(b, $pos + 1, True, |h| Mpeg.same_stream(first, h)) {
+					Ok({ at: next, .. }) => {
+						$skipped = $skipped + (next - $pos)
+						$pos = next
+					}
+					Err(_) => return { frames: $frames, bytes: $bytes, vbr: $vbr, skipped: $skipped, tail: Junk(b.len() - $pos) }
+				}
+			}
+		}
+		{ frames: $frames, bytes: $bytes, vbr: $vbr, skipped: $skipped, tail: Clean }
 	}
 
 	## The bit rates of the frames laid end to end in `b` from `at`, as far
@@ -312,15 +353,28 @@ Mpeg :: [].{
 	past_margin : U64 -> U64
 	past_margin = |counted| U64.max(65536, counted // 100)
 
-	## The stream whose first bytes are `b`, from `audio` bytes of audio.
-	## The bytes before the first frame aren't audio.
-	stream : U64, List(U8) -> Try(Model.MpegStream, [NoFrame])
-	stream = |audio, b| {
-		{ at, header: first } = Mpeg.first_frame(b, audio <= b.len())?
+	## How far into all of a stretch of audio its first frame is looked for:
+	## as far as the host reads of a stretch it sends the start of. Bytes
+	## that show no frame by then are taken as holding no stream.
+	search_len : U64
+	search_len = 65536
+
+	## The stream whose first bytes are `b`, from `audio` bytes of audio,
+	## or all of them when `reach` is `Whole`. The bytes before the first
+	## frame aren't audio.
+	stream : U64, List(U8), Model.Reach -> Try(Model.MpegStream, [NoFrame])
+	stream = |audio, b, reach| {
+		searched = match reach {
+			Whole => b.take_first(Mpeg.search_len)
+			Start => b
+		}
+		{ at, header: first } = Mpeg.first_frame(searched, audio <= searched.len())?
 		bytes = Bytes.sat_sub(audio, at)
-		sized = |encoder| {
-			rates = Mpeg.bit_rates(b, at)
-			{ header: first, encoder, length: Sized({ bytes, vbr: rates.any(|r| r != first.kbps) }) }
+		# With no info frame counting the frames, all of the audio is walked
+		# when the host sent it, from `start`; else its size gives the length.
+		uncounted = |encoder, start| match reach {
+			Whole => { header: first, encoder, length: Walked(Mpeg.walk(b, start, first)) }
+			Start => { header: first, encoder, length: Sized({ bytes, vbr: Mpeg.bit_rates(b, at).any(|r| r != first.kbps) }) }
 		}
 		match Mpeg.info(b, at, first) {
 			# An info frame counting no frames, as some broken writers leave, says
@@ -333,13 +387,16 @@ Mpeg :: [].{
 				if bytes > counted + Mpeg.past_margin(counted) return Ok({ header: first, encoder, length: PastInfo({ bytes, info: kind, frames, counted }) })
 				Ok({ header: first, encoder, length: Counted({ info: kind, frames, bytes: counted, gap }) })
 			}
-			Ok({ encoder, .. }) => Ok(sized(encoder))
-			Err(_) => Ok(sized(Missing))
+			# Decoders skip an info frame, which holds no sound, so a walk
+			# starts past it.
+			Ok({ encoder, .. }) => Ok(uncounted(encoder, at + Mpeg.frame_len(first)))
+			Err(_) => Ok(uncounted(Missing, at))
 		}
 	}
 
 	## The length of a stream, from the frames its info frame counts less
-	## the encoder delay and padding, or else from its size and bit rate.
+	## the encoder delay and padding, from the frames a walk counts, or else
+	## from its size and bit rate.
 	duration : Model.MpegStream -> Try(Model.Duration, [NoScale])
 	duration = |s| {
 		h = s.header
@@ -352,6 +409,7 @@ Mpeg :: [].{
 				}
 				Model.Duration.from(trimmed, h.sample_rate)
 			}
+			Walked({ frames, .. }) => Model.Duration.from(frames * Mpeg.samples_per_frame(h), h.sample_rate)
 			Sized({ bytes, .. }) => Model.Duration.from(bytes * 8, h.kbps * 1000)
 			# The info frame's average bit rate, in bits per second; its frames
 			# are more than 0 in a PastInfo length.
@@ -359,8 +417,9 @@ Mpeg :: [].{
 		}
 	}
 
-	## The bit rate in kbps: the header's in a constant bit rate stream,
-	## else the average its info frame gives, or the first frame's.
+	## The bit rate in kbps: the average over the frames a walk counts, or
+	## over those a variable bit rate stream's info frame counts, else the
+	## first frame's.
 	kbps : Model.MpegStream -> U64
 	kbps = |s| {
 		h = s.header
@@ -372,16 +431,17 @@ Mpeg :: [].{
 			Counted({ info: Info, .. }) | PastInfo({ info: Info, .. }) | Sized(_) => h.kbps
 			Counted({ frames, bytes, .. }) => average(frames, bytes)
 			PastInfo({ frames, counted, .. }) => average(frames, counted)
+			Walked({ frames, bytes, .. }) => average(frames, bytes)
 		}
 	}
 
 	## Whether the bit rate varies: an info frame says so by its kind (LAME
 	## names it Info in a constant bit rate stream), a stream without one by
-	## its first frames.
+	## its first frames, or by all of them when walked.
 	vbr : Model.MpegStream -> Bool
 	vbr = |s| match s.length {
 		Counted({ info: kind, .. }) | PastInfo({ info: kind, .. }) => kind != Info
-		Sized({ vbr: varies, .. }) => varies
+		Sized({ vbr: varies, .. }) | Walked({ vbr: varies, .. }) => varies
 	}
 }
 
@@ -452,7 +512,7 @@ expect {
 # Constant bit rate frames with no info frame: the length comes from the size.
 expect {
 	audio = frames_128(100)
-	s = Mpeg.stream(audio.len(), audio)
+	s = Mpeg.stream(audio.len(), audio, Start)
 	s.map_ok(|x| x.length) == Ok(Sized({ bytes: 41700, vbr: False }))
 		and s.map_ok(Mpeg.kbps) == Ok(128)
 		and s.map_ok(|x| x.header.mode) == Ok(JointStereo)
@@ -463,7 +523,7 @@ expect {
 expect {
 	other = [0xFF, 0xFB, 0xA0, 0x40].concat(List.repeat(0, 518))
 	audio = frames_128(2).concat(other).concat(frames_128(2))
-	Mpeg.stream(audio.len(), audio).map_ok(Mpeg.vbr) == Ok(True)
+	Mpeg.stream(audio.len(), audio, Start).map_ok(Mpeg.vbr) == Ok(True)
 }
 
 # A Xing frame with a LAME tag: frames and bytes from it, the delay and
@@ -471,7 +531,7 @@ expect {
 expect {
 	xing = "Xing".to_utf8().concat(be32_bytes(15)).concat(be32_bytes(1000)).concat(be32_bytes(4_000_000)).concat(List.repeat(0, 104))
 	b = to_frame(with_lame(header_128.concat(List.repeat(0, 32)).concat(xing), "LAME3.100")).concat(frames_128(4))
-	s = Mpeg.stream(4_000_000, b)
+	s = Mpeg.stream(4_000_000, b, Start)
 	s.map_ok(|x| x.length) == Ok(Counted({ info: Xing, frames: 1000, bytes: 4_000_000, gap: Known({ delay: 576, padding: 1000 }) }))
 		and s.map_ok(|x| x.encoder) == Ok(Known("LAME3.100"))
 		and s.map_ok(|x| Mpeg.duration(x).map_ok(Model.Duration.millis)) == Ok(Ok(26087))
@@ -483,7 +543,7 @@ expect {
 expect {
 	tag = "Info".to_utf8().concat(be32_bytes(1)).concat(be32_bytes(0))
 	b = info_frame(header_128, 32, tag).concat(frames_128(3))
-	s = Mpeg.stream(b.len(), b)
+	s = Mpeg.stream(b.len(), b, Start)
 	s.map_ok(|x| x.length) == Ok(Sized({ bytes: b.len(), vbr: False }))
 }
 
@@ -501,7 +561,7 @@ expect {
 expect {
 	tag = "Info".to_utf8().concat(be32_bytes(1)).concat(be32_bytes(500))
 	b = info_frame(header_128, 32, tag).concat(frames_128(3))
-	s = Mpeg.stream(b.len(), b)
+	s = Mpeg.stream(b.len(), b, Start)
 	s.map_ok(|x| x.length) == Ok(Counted({ info: Info, frames: 500, bytes: b.len(), gap: Missing }))
 		and s.map_ok(Mpeg.vbr) == Ok(False)
 		and s.map_ok(Mpeg.kbps) == Ok(128)
@@ -512,7 +572,7 @@ expect {
 expect {
 	vbri = "VBRI".to_utf8().concat([0, 1, 0, 0, 0, 0]).concat(be32_bytes(2_000_000)).concat(be32_bytes(800))
 	b = info_frame(header_128, 32, vbri).concat(frames_128(3))
-	Mpeg.stream(2_000_000, b).map_ok(|x| x.length) == Ok(Counted({ info: Vbri, frames: 800, bytes: 2_000_000, gap: Missing }))
+	Mpeg.stream(2_000_000, b, Start).map_ok(|x| x.length) == Ok(Counted({ info: Vbri, frames: 800, bytes: 2_000_000, gap: Missing }))
 }
 
 # Mono MPEG-2 puts the Xing tag 9 bytes past the header.
@@ -523,7 +583,7 @@ expect {
 		start.concat(List.repeat(0, Bytes.sat_sub(192, start.len())))
 	}
 	b = frame("Xing".to_utf8().concat(be32_bytes(1)).concat(be32_bytes(250))).concat(List.repeat(frame([]), 3).join())
-	s = Mpeg.stream(b.len(), b)
+	s = Mpeg.stream(b.len(), b, Start)
 	s.map_ok(|x| x.length) == Ok(Counted({ info: Xing, frames: 250, bytes: b.len(), gap: Missing }))
 		and s.map_ok(|x| Mpeg.duration(x).map_ok(Model.Duration.millis)) == Ok(Ok(6000))
 }
@@ -533,7 +593,7 @@ expect {
 expect {
 	tag = "Info".to_utf8().concat(be32_bytes(3)).concat(be32_bytes(1000)).concat(be32_bytes(417_000))
 	b = info_frame(header_128, 32, tag).concat(frames_128(3))
-	s = Mpeg.stream(834_000, b)
+	s = Mpeg.stream(834_000, b, Start)
 	s.map_ok(|x| x.length) == Ok(PastInfo({ bytes: 834_000, info: Info, frames: 1000, counted: 417_000 }))
 		and s.map_ok(|x| Mpeg.duration(x).map_ok(Model.Duration.millis)) == Ok(Ok(52245))
 }
@@ -542,7 +602,7 @@ expect {
 expect {
 	tag = "Info".to_utf8().concat(be32_bytes(3)).concat(be32_bytes(1000)).concat(be32_bytes(417_000))
 	b = info_frame(header_128, 32, tag).concat(frames_128(3))
-	Mpeg.stream(430_000, b).map_ok(|x| x.length) == Ok(Counted({ info: Info, frames: 1000, bytes: 417_000, gap: Missing }))
+	Mpeg.stream(430_000, b, Start).map_ok(|x| x.length) == Ok(Counted({ info: Info, frames: 1000, bytes: 417_000, gap: Missing }))
 }
 
 # Counts as large as the fields hold don't overflow: the length is left out
@@ -550,8 +610,96 @@ expect {
 expect {
 	tag = "Xing".to_utf8().concat(be32_bytes(3)).concat(be32_bytes(0xFFFFFFFF)).concat(be32_bytes(1))
 	b = info_frame(header_128, 32, tag).concat(frames_128(3))
-	s = Mpeg.stream(0xFFFFFFFFFF, b)
+	s = Mpeg.stream(0xFFFFFFFFFF, b, Start)
 	s.map_ok(|x| x.length) == Ok(PastInfo({ bytes: 0xFFFFFFFFFF, info: Xing, frames: 0xFFFFFFFF, counted: 1 }))
 		and s.map_ok(|x| Mpeg.duration(x).is_err()) == Ok(True)
 		and s.map_ok(Mpeg.kbps) == Ok(0)
+}
+
+## `n` frames of the header `head`, each `len` bytes.
+frames_of : List(U8), U64, U64 -> List(U8)
+frames_of = |head, len, n| List.repeat(head.concat(List.repeat(0, len - head.len())), n).join()
+
+## What walking all of `b` from its first frame finds.
+walked : List(U8) -> Try(Model.MpegLength, [NoFrame])
+walked = |b| Mpeg.stream(b.len(), b, Whole).map_ok(|s| s.length)
+
+# A constant bit rate stream with all of its audio sent is counted frame by
+# frame: the exact length, and the average bit rate its frames take.
+expect {
+	audio = frames_128(100)
+	s = Mpeg.stream(audio.len(), audio, Whole)
+	s.map_ok(|x| x.length) == Ok(Walked({ frames: 100, bytes: 41700, vbr: False, skipped: 0, tail: Clean }))
+		and s.map_ok(|x| Mpeg.duration(x).map_ok(Model.Duration.millis)) == Ok(Ok(2612))
+		and s.map_ok(Mpeg.kbps) == Ok(128)
+}
+
+# Frames at 160 kbps among 128 kbps ones make a walked stream variable, its
+# bit rate the average of all of them.
+expect {
+	faster = frames_of([0xFF, 0xFB, 0xA0, 0x40], 522, 2)
+	audio = frames_128(3).concat(faster).concat(frames_128(3))
+	s = Mpeg.stream(audio.len(), audio, Whole)
+	s.map_ok(|x| x.length) == Ok(Walked({ frames: 8, bytes: 3546, vbr: True, skipped: 0, tail: Clean }))
+		and s.map_ok(Mpeg.vbr) == Ok(True)
+		and s.map_ok(Mpeg.kbps) == Ok(136)
+}
+
+# A padded frame is a byte longer, and the walk steps over it.
+expect {
+	padded = frames_of([0xFF, 0xFB, 0x92, 0x40], 418, 1)
+	audio = padded.concat(frames_128(1)).concat(padded).concat(frames_128(1))
+	walked(audio) == Ok(Walked({ frames: 4, bytes: 1670, vbr: False, skipped: 0, tail: Clean }))
+}
+
+# Mono MPEG-2 and MPEG-2.5 layer III frames hold 576 samples, at 24 and
+# 12 kHz.
+expect {
+	v2 = frames_of([0xFF, 0xF3, 0x84, 0xC0], 192, 10)
+	v25 = frames_of([0xFF, 0xE3, 0x84, 0xC0], 384, 10)
+	length = |b| Mpeg.stream(b.len(), b, Whole).map_ok(|s| Mpeg.duration(s).map_ok(Model.Duration.millis))
+	walked(v2) == Ok(Walked({ frames: 10, bytes: 1920, vbr: False, skipped: 0, tail: Clean }))
+		and length(v2) == Ok(Ok(240))
+		and walked(v25) == Ok(Walked({ frames: 10, bytes: 3840, vbr: False, skipped: 0, tail: Clean }))
+		and length(v25) == Ok(Ok(480))
+}
+
+# A broken frame and a run of junk in the middle are skipped to the next
+# frame followed by another, and counted. The header in the junk has no
+# frame after it.
+expect {
+	broken = List.repeat(0, 417)
+	junk = List.repeat(0, 10).concat(header_128).concat(List.repeat(0, 86))
+	audio = frames_128(3).concat(broken).concat(frames_128(3)).concat(junk).concat(frames_128(2))
+	walked(audio) == Ok(Walked({ frames: 8, bytes: 3336, vbr: False, skipped: 517, tail: Clean }))
+}
+
+# The end of the audio: a frame cut short, or bytes that hold no frame.
+expect {
+	cut = frames_128(4).concat(header_128).concat(List.repeat(0, 200))
+	junk = frames_128(4).concat(List.repeat(0x20, 50))
+	walked(cut) == Ok(Walked({ frames: 4, bytes: 1668, vbr: False, skipped: 0, tail: Cut(204) }))
+		and walked(junk) == Ok(Walked({ frames: 4, bytes: 1668, vbr: False, skipped: 0, tail: Junk(50) }))
+}
+
+# An info frame that counts nothing is not audio: the walk starts past it.
+expect {
+	tag = "Info".to_utf8().concat(be32_bytes(0))
+	b = info_frame(header_128, 32, tag).concat(frames_128(3))
+	walked(b) == Ok(Walked({ frames: 3, bytes: 1251, vbr: False, skipped: 0, tail: Clean }))
+}
+
+# A stream with an info frame counting its frames isn't walked.
+expect {
+	tag = "Info".to_utf8().concat(be32_bytes(1)).concat(be32_bytes(500))
+	b = info_frame(header_128, 32, tag).concat(frames_128(3))
+	walked(b) == Ok(Counted({ info: Info, frames: 500, bytes: b.len(), gap: Missing }))
+}
+
+# All of a stretch is searched for its first frame only as far as the host
+# reads of its start, so a stray sync deep in other data is no stream.
+expect {
+	far = List.repeat(0, Mpeg.search_len).concat(frames_128(3))
+	near = List.repeat(0, 1000).concat(frames_128(3))
+	walked(far).is_err() and walked(near) == Ok(Walked({ frames: 3, bytes: 1251, vbr: False, skipped: 0, tail: Clean }))
 }
