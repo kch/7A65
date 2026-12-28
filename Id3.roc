@@ -150,24 +150,24 @@ Id3 :: [].{
 		while !$done and $pos + header <= n {
 			if Id3.byte(body, $pos) == 0 {
 				$done = True
-			} else if !Id3.valid_id(body.sublist({ start: $pos, len: id_len })) {
+			} else if Id3.byte(body, $pos) == 0xFF and Id3.byte(body, $pos + 1) >= 0xE0 {
+				# MPEG frame sync: the audio starts here, inside the tag's declared size.
+				$warnings = $warnings.append("audio starts at byte ${$pos.to_str()}, inside the tag's declared size")
+				$done = True
+			} else if !Id3.valid_id(body.sublist({ start: $pos, len: id_len })) and !Id3.lands_on_frame(body, $pos, major) {
 				$warnings = $warnings.append("unreadable frame ID at byte ${$pos.to_str()}, rest of tag skipped")
 				$done = True
 			} else {
 				id = Id3.latin1(body.sublist({ start: $pos, len: id_len }))
-				size =
-					if (major == 2)
-						Id3.be24(body, $pos + 3)
-					else if (major == 3)
-						Id3.be32(body, $pos + 4)
-					else
-						Id3.v24_frame_size(body, $pos)
+				odd_id = !Id3.valid_id(body.sublist({ start: $pos, len: id_len }))
+				size = Id3.frame_size(body, $pos, major)
 				f1 = if (major == 2) 0 else Id3.byte(body, $pos + 8)
 				f2 = if (major == 2) 0 else Id3.byte(body, $pos + 9)
 				data_start = $pos + header
 				room = Id3.sat_sub(n, data_start)
 				data = body.sublist({ start: data_start, len: U64.min(size, room) })
-				frame = Id3.read_frame(major, id, size, f1, f2, data, tag_unsync)
+				parsed = Id3.read_frame(major, id, size, f1, f2, data, tag_unsync)
+				frame = if (odd_id) { ..parsed, warnings: parsed.warnings.append("unreadable frame ID, kept because its size lands on the next frame") } else parsed
 				$frames = $frames.append(
 					if (size > room)
 						{ ..frame, warnings: frame.warnings.append("frame says ${size.to_str()} bytes, ${room.to_str()} left in tag") }
@@ -178,6 +178,33 @@ Id3 :: [].{
 			}
 		}
 		{ frames: $frames, warnings: $warnings }
+	}
+
+	## The declared size of the frame at `pos`, by version.
+	frame_size : List(U8), U64, U8 -> U64
+	frame_size = |body, pos, major|
+		if (major == 2)
+			Id3.be24(body, pos + 3)
+		else if (major == 3)
+			Id3.be32(body, pos + 4)
+		else
+			Id3.v24_frame_size(body, pos)
+
+	## True when the frame at `pos`, read by its declared size, ends exactly
+	## at the tag's end, at padding, or at a frame with a valid ID: a frame
+	## whose ID is junk but whose size fits like that can be stepped over.
+	lands_on_frame : List(U8), U64, U8 -> Bool
+	lands_on_frame = |body, pos, major| {
+		header = if (major == 2) 6 else 10
+		id_len = if (major == 2) 3 else 4
+		next = pos + header + Id3.frame_size(body, pos, major)
+		if next == body.len() {
+			True
+		} else if next + id_len > body.len() {
+			False
+		} else {
+			Id3.byte(body, next) == 0 or Id3.valid_id(body.sublist({ start: next, len: id_len }))
+		}
 	}
 
 	## Frame sizes in ID3v2.4 are syncsafe, but some writers stored plain
@@ -1126,3 +1153,22 @@ expect Id3.read([0x49, 0x44, 0x33]).frames == []
 expect Id3.read([0x49, 0x44, 0x33, 3, 0, 0, 0x7F, 0x7F, 0x7F, 0x7F]).warnings != []
 expect Id3.read([0x54, 0x41, 0x47]).version == "1.0"
 expect Id3.parse([]).starts_with("{\"kind\":\"unknown\"")
+
+# A frame with a junk ID whose size lands on the next frame is kept, and the
+# frames after it are read.
+expect {
+	frame = |id, body| id.to_utf8().concat([0, 0, 0, body.len().to_u8_wrap(), 0, 0]).concat(body)
+	frames = frame("????", [0].concat("(c) 2001".to_utf8())).concat(frame("TIT2", [0].concat("After".to_utf8())))
+	tag = [0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames)
+	t = Id3.read(tag)
+	t.frames.len() == 2 and t.clean.title == Known("After") and t.warnings.is_empty()
+}
+
+# Audio inside the declared size ends the frames with a warning that says so.
+expect {
+	frame = |id, body| id.to_utf8().concat([0, 0, 0, body.len().to_u8_wrap(), 0, 0]).concat(body)
+	frames = frame("TIT2", [0].concat("Short".to_utf8())).concat([0xFF, 0xFB, 0x90, 0x00, 0, 0, 0, 0, 0, 0])
+	tag = [0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames)
+	t = Id3.read(tag)
+	t.clean.title == Known("Short") and t.warnings == ["audio starts at byte 16, inside the tag's declared size"]
+}
