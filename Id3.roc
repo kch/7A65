@@ -52,13 +52,11 @@ Id3 :: [].{
 		# ID3v2.2 and 2.3 unsynchronize the whole tag; ID3v2.4 does it per frame.
 		tag_unsync = Id3.flag_set(f, 0x80)
 		body = if (tag_unsync and major < 4) Id3.resync(stored) else stored
-		start =
-			if (major == 3 and Id3.flag_set(f, 0x40))
-				4 + Bytes.be32(body, 0)
-			else if (major == 4 and Id3.flag_set(f, 0x40))
-				Id3.syncsafe(body, 0)
-			else
-				0
+		start = match (major, Id3.flag_set(f, 0x40)) {
+			(3, True) => 4 + Bytes.be32(body, 0)
+			(4, True) => Id3.syncsafe(body, 0)
+			_ => 0
+		}
 		walked = Id3.read_frames(body, start, major, tag_unsync)
 		frames = walked.frames
 		ext_warning = Model.texts_if([(start > body.len(), "extended header runs past the tag; frames not read")])
@@ -128,13 +126,11 @@ Id3 :: [].{
 
 	## The declared size of the frame at `pos`, by version.
 	frame_size : List(U8), U64, U8 -> U64
-	frame_size = |body, pos, major|
-		if (major == 2)
-			Bytes.be24(body, pos + 3)
-		else if (major == 3)
-			Bytes.be32(body, pos + 4)
-		else
-			Id3.v24_frame_size(body, pos)
+	frame_size = |body, pos, major| match major {
+		2 => Bytes.be24(body, pos + 3)
+		3 => Bytes.be32(body, pos + 4)
+		_ => Id3.v24_frame_size(body, pos)
+	}
 
 	## True when the frame at `pos`, read by its declared size, ends exactly
 	## at the tag's end, at padding, or at a frame with a valid ID: a frame
@@ -162,29 +158,22 @@ Id3 :: [].{
 		safe = Id3.syncsafe(body, pos + 4)
 		plain = Bytes.be32(body, pos + 4)
 		top_bit = [4, 5, 6, 7].any(|k| Bytes.byte(body, pos + k) >= 0x80)
-		if (safe == plain)
-			safe
-		else if (top_bit)
-			plain
-		else if (Id3.frame_or_end_at(body, pos + 10 + safe))
-			safe
-		else if (Id3.frame_or_end_at(body, pos + 10 + plain))
-			plain
-		else
-			safe
+		match (safe == plain, top_bit) {
+			(True, _) => safe
+			(_, True) => plain
+			_ if Id3.frame_or_end_at(body, pos + 10 + safe) => safe
+			_ if Id3.frame_or_end_at(body, pos + 10 + plain) => plain
+			_ => safe
+		}
 	}
 
 	frame_or_end_at : List(U8), U64 -> Bool
-	frame_or_end_at = |body, p| {
-		n = body.len()
-		if (p == n)
-			True
-		else if (p > n)
-			False
-		else if (Bytes.byte(body, p) == 0)
-			True
-		else
-			p + 4 <= n and Id3.valid_id(body.sublist({ start: p, len: 4 }))
+	frame_or_end_at = |body, p| match body.sublist({ start: p, len: 4 }) {
+		# Empty only at or past the end.
+		[] => p == body.len()
+		[0, ..] => True
+		id if id.len() == 4 => Id3.valid_id(id)
+		_ => False
 	}
 
 	read_frame : U8, Str, U64, U8, U8, List(U8), Bool -> Model.Frame
@@ -279,19 +268,17 @@ Id3 :: [].{
 	decode_checked : List(U8), U8, U8 -> { text : Str, repair : Model.Opt(Model.Repair) }
 	decode_checked = |b, enc, major| {
 		declared = Id3.decode(b, enc)
-		first =
-			if (enc == 0 and b.any(|x| x >= 0x80))
+		first = match enc {
+			0 if b.any(|x| x >= 0x80) =>
 				match Str.from_utf8(b) {
 					Ok(text) => { text, repair: Known({ raw: declared, how: Utf8AsLatin1 }) }
 					Err(_) if b.any(|x| x >= 0x80 and x <= 0x9F) => { text: Bytes.windows1252(b), repair: Known({ raw: declared, how: Windows1252AsLatin1 }) }
 					Err(_) => { text: declared, repair: Missing }
 				}
-			else if (enc == 1 and b.len() >= 2 and !b.starts_with([0xFF, 0xFE]) and !b.starts_with([0xFE, 0xFF]))
-				{ text: declared, repair: Known({ raw: declared, how: Utf16WithoutBom }) }
-			else if (enc == 3 and major < 4)
-				{ text: declared, repair: Known({ raw: declared, how: Utf8InId3v23 }) }
-			else
-				{ text: declared, repair: Missing }
+			1 if b.len() >= 2 and !b.starts_with([0xFF, 0xFE]) and !b.starts_with([0xFE, 0xFF]) => { text: declared, repair: Known({ raw: declared, how: Utf16WithoutBom }) }
+			3 if major < 4 => { text: declared, repair: Known({ raw: declared, how: Utf8InId3v23 }) }
+			_ => { text: declared, repair: Missing }
+		}
 		match Bytes.undo_double_utf8(first.text) {
 			Ok(fixed) => { text: fixed, repair: Known({ raw: first.text, how: DoubleEncodedUtf8 }) }
 			Err(_) => first
@@ -602,21 +589,18 @@ Id3 :: [].{
 			}
 		}
 		text = if ($rest.starts_with("((")) $rest.drop_prefix("(") else $rest
-		if (text == "")
-			$refs
-		else if ($refs.is_empty())
-			[Id3.genre_ref(text)]
-		else
-			$refs.append(text)
+		match (text, $refs) {
+			("", _) => $refs
+			(_, []) => [Id3.genre_ref(text)]
+			_ => $refs.append(text)
+		}
 	}
 
 	genre_ref : Str -> Str
-	genre_ref = |s| {
-		if (s == "RX")
-			"Remix"
-		else if (s == "CR")
-			"Cover"
-		else
+	genre_ref = |s| match s {
+		"RX" => "Remix"
+		"CR" => "Cover"
+		_ =>
 			match U64.from_str(s) {
 				Ok(n) => Names.genre(n) ?? s
 				Err(_) => s
@@ -710,17 +694,16 @@ Id3 :: [].{
 	decode = |bytes, enc| {
 		# UTF-16 comes in pairs: a lone trailing byte is a writer's stray terminator.
 		b = if ((enc == 1 or enc == 2) and bytes.len() % 2 == 1) bytes.drop_last(1) else bytes
-		if (enc == 0)
-			Bytes.latin1(b)
-		else if (enc == 1)
-			match Str.from_utf16_bom_lossy(b) {
-				Ok(s) => s
-				Err(_) => Str.from_utf16_le_lossy(b)
-			}
-		else if (enc == 2)
-			Str.from_utf16_be_lossy(b)
-		else
-			Str.from_utf8_lossy(b)
+		match enc {
+			0 => Bytes.latin1(b)
+			1 =>
+				match Str.from_utf16_bom_lossy(b) {
+					Ok(s) => s
+					Err(_) => Str.from_utf16_le_lossy(b)
+				}
+			2 => Str.from_utf16_be_lossy(b)
+			_ => Str.from_utf8_lossy(b)
+		}
 	}
 
 	## Printable ASCII as text, anything else as the first 16 bytes in hex.
