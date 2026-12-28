@@ -863,12 +863,15 @@ Model :: [].{
 	## has no info frame either, but every frame header was read, as --deep
 	## does. `PastInfo` has an info frame that counts clearly fewer bytes
 	## than the audio holds, as when two files are joined: the audio's
-	## bytes, and what the info frame counts.
+	## bytes, and what the info frame counts. `WalkedPastInfo` is such a
+	## stream with every frame header past the info frame read: the walk,
+	## and what the info frame counts.
 	MpegLength : [
 		Counted(InfoCount),
 		Sized({ bytes : U64, vbr : Bool }),
 		Walked(MpegWalk),
 		PastInfo({ bytes : U64, claim : InfoCount }),
+		WalkedPastInfo({ walk : MpegWalk, claim : InfoCount }),
 	]
 
 	## What an info frame counts: its kind, the frames after it, the bytes

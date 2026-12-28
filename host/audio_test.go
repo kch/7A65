@@ -101,9 +101,10 @@ func TestJoinedAudio(t *testing.T) {
 	}
 }
 
-// Audio past what its info frame counts, with no tag between, is estimated
-// from its size; the info frame's count and length are kept, and the note
-// says how far past them the audio runs.
+// Audio past what its info frame counts, with no tag between: estimated
+// from its size, and with --deep counted frame by frame; either way the
+// info frame's count and length are kept, and the note says how far past
+// them the audio runs.
 func TestPastInfoAudio(t *testing.T) {
 	path := writeFile(t, "past.mp3", v23Tag(frame23("TIT2", text("Past"))), mpegFrame(infoTag(10, 11*417)), bytes.Repeat(mpegFrame(nil), 300), v1("V1 Title", 4, 17))
 	a := runJSON(t, path)[0].Audio
@@ -111,18 +112,30 @@ func TestPastInfoAudio(t *testing.T) {
 		t.Fatalf("audio %+v", a)
 	}
 	var out, errs bytes.Buffer
-	run([]string{"--check", "--notes", path}, &out, &errs, false)
-	if want := "note: audio runs 118.1 KB (about 7 s) past what its info frame counts (0:00.3), maybe a joined file"; !strings.Contains(out.String(), want) {
-		t.Errorf("--check --notes: %q", out.String())
+	run([]string{"--json", "--deep", path}, &out, &errs, false)
+	if !strings.Contains(out.String(), `"frames":300,"duration_ms":7837,"how":"counted","info_frame":{"frames":10,"bytes":4587,"duration_ms":261,"bytes_past":120930}}`) {
+		t.Errorf("deep JSON:\n%s", out.String())
+	}
+	// The time past the count is at the info frame's average bit rate, or
+	// with --deep from the frames walked.
+	for _, c := range []struct {
+		args []string
+		secs string
+	}{{[]string{"--check", "--notes", path}, "7"}, {[]string{"--check", "--notes", "--deep", path}, "8"}} {
+		out.Reset()
+		run(c.args, &out, &errs, false)
+		if want := "note: audio runs 118.1 KB (about " + c.secs + " s) past what its info frame counts (0:00.3), maybe a joined file"; !strings.Contains(out.String(), want) {
+			t.Errorf("%v: %q", c.args, out.String())
+		}
 	}
 	out.Reset()
-	run([]string{"--text", path}, &out, &errs, false)
-	if !strings.Contains(out.String(), "  audio MP3 128 kbps · 44.1 kHz stereo · 0:07.1 (estimated from its size; its info frame says 0:00.3)\n") {
+	run([]string{"--text", "--deep", path}, &out, &errs, false)
+	if !strings.Contains(out.String(), "  audio MP3 128 kbps · 44.1 kHz stereo · 0:07.8 (counted frame by frame; its info frame says 0:00.3)\n") {
 		t.Errorf("full view:\n%s", out.String())
 	}
 	out.Reset()
-	run([]string{"--text", "--brief", path}, &out, &errs, false)
-	if !strings.Contains(out.String(), "Audio         MP3 128 kbps · 44.1 kHz stereo · 0:07.1\n") {
+	run([]string{"--text", "--brief", "--deep", path}, &out, &errs, false)
+	if !strings.Contains(out.String(), "Audio         MP3 128 kbps · 44.1 kHz stereo · 0:07.8\n") {
 		t.Errorf("brief:\n%s", out.String())
 	}
 }

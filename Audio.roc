@@ -134,7 +134,7 @@ Audio :: [].{
 	## The audio bytes a stream covers.
 	stream_bytes : Model.MpegStream -> U64
 	stream_bytes = |s| match s.length {
-		Counted({ bytes, .. }) | Sized({ bytes, .. }) | Walked({ bytes, .. }) | PastInfo({ bytes, .. }) => bytes
+		Counted({ bytes, .. }) | Sized({ bytes, .. }) | Walked({ bytes, .. }) | PastInfo({ bytes, .. }) | WalkedPastInfo({ walk: { bytes, .. }, .. }) => bytes
 	}
 
 	## Where an MPEG stream's numbers come from: its info frame, its frames
@@ -146,12 +146,12 @@ Audio :: [].{
 	stream_pairs = |s| {
 		h = s.header
 		frames = match s.length {
-			Counted({ frames: n, .. }) | Walked({ frames: n, .. }) => Known(n)
+			Counted({ frames: n, .. }) | Walked({ frames: n, .. }) | WalkedPastInfo({ walk: { frames: n, .. }, .. }) => Known(n)
 			_ => Missing
 		}
 		how = match s.length {
 			Counted(_) => "xing"
-			Walked(_) => "counted"
+			Walked(_) | WalkedPastInfo(_) => "counted"
 			_ => "estimate"
 		}
 		info_frame = match Mpeg.past_info(s) {
@@ -164,7 +164,7 @@ Audio :: [].{
 			Missing => []
 		}
 		besides = match s.length {
-			Walked({ skipped, tail, .. }) => Audio.not_frames(skipped, tail)
+			Walked({ skipped, tail, .. }) | WalkedPastInfo({ walk: { skipped, tail, .. }, .. }) => Audio.not_frames(skipped, tail)
 			_ => []
 		}
 		[
@@ -353,13 +353,15 @@ expect {
 		and json.contains("\"frames\":50,\"duration_ms\":1306,\"how\":\"counted\"}]}")
 }
 
-# Audio past what its info frame counts: estimated from its size, with what
-# the info frame counts, the length that gives, and the bytes past it.
+# Audio past what its info frame counts: walked when sent whole, estimated
+# from its start, and either way what the info frame counts, the length
+# that gives, and the bytes past it.
 expect {
 	info = [0xFF, 0xFB, 0x90, 0x40].concat(List.repeat(0, 32)).concat("Info".to_utf8()).concat(be32_bytes(3)).concat(be32_bytes(10)).concat(be32_bytes(4170))
 	audio = info.concat(List.repeat(0, 417 - info.len())).concat(frames_128(300))
 	counts = "\"info_frame\":{\"frames\":10,\"bytes\":4170,\"duration_ms\":261,\"bytes_past\":121347}}"
-	Audio.parse(part(audio.len(), audio.take_first(4096))).ends_with("\"bitrate\":128,\"vbr\":false,\"duration_ms\":7863,\"how\":\"estimate\",${counts}")
+	Audio.parse(whole(audio)).ends_with("\"bitrate\":128,\"vbr\":false,\"frames\":300,\"duration_ms\":7837,\"how\":\"counted\",${counts}")
+		and Audio.parse(part(audio.len(), audio.take_first(4096))).ends_with("\"bitrate\":128,\"vbr\":false,\"duration_ms\":7863,\"how\":\"estimate\",${counts}")
 }
 
 # Bytes holding no frame give no audio.
