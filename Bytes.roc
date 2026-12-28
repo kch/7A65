@@ -96,6 +96,72 @@ Bytes :: [].{
 		Str.from_utf8(bytes).map_err(|_| NotDouble)
 	}
 
+	## Whether bytes end the way an image does: JPEG's end-of-image marker,
+	## PNG's IEND chunk with its checksum, or GIF's trailer. The host reads a
+	## picture frame whole only when they don't, so only then is the middle
+	## real.
+	ends_like_image : List(U8) -> Bool
+	ends_like_image = |b| {
+		n = b.len()
+		b.ends_with([0xFF, 0xD9]) or (n >= 8 and b.sublist({ start: n - 8, len: 4 }) == "IEND".to_utf8()) or b.ends_with([0x3B])
+	}
+
+	## Where an image's own bytes end, by its format's structure: past PNG's
+	## IEND chunk, or past JPEG's end-of-image marker. Missing for other
+	## formats, or when the structure breaks first.
+	image_end : List(U8) -> [Missing, Known(U64)]
+	image_end = |b| match b {
+		[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, ..] => Bytes.png_end(b)
+		[0xFF, 0xD8, ..] => Bytes.jpeg_end(b)
+		_ => Missing
+	}
+
+	## PNG: chunks of a 4-byte length, a 4-byte type, the data and a 4-byte
+	## checksum, the last one IEND.
+	png_end : List(U8) -> [Missing, Known(U64)]
+	png_end = |b| {
+		var $pos = 8
+		while $pos + 12 <= b.len() {
+			next = $pos + 12 + Bytes.be32(b, $pos)
+			if b.sublist({ start: $pos + 4, len: 4 }) == "IEND".to_utf8() return Known(next)
+			if next > b.len() return Missing
+			$pos = next
+		}
+		Missing
+	}
+
+	## JPEG: markers FF xx, most followed by a 2-byte length; after a start of
+	## scan the entropy-coded data runs to the next marker that isn't a
+	## stuffed FF 00 or a restart FF D0 to FF D7; FF D9 ends the image.
+	jpeg_end : List(U8) -> [Missing, Known(U64)]
+	jpeg_end = |b| {
+		var $pos = 2
+		while $pos + 2 <= b.len() {
+			if Bytes.byte(b, $pos) != 0xFF return Missing
+			marker = Bytes.byte(b, $pos + 1)
+			$pos = match marker {
+				0xD9 => return Known($pos + 2)
+				0xFF => $pos + 1
+				m if m == 0x01 or (m >= 0xD0 and m <= 0xD7) => $pos + 2
+				0xDA => Bytes.scan_end(b, $pos + 2 + Bytes.be16(b, $pos + 2))
+				_ => $pos + 2 + Bytes.be16(b, $pos + 2)
+			}
+		}
+		Missing
+	}
+
+	## The first marker at or after `from` that ends entropy-coded data.
+	scan_end : List(U8), U64 -> U64
+	scan_end = |b, from| {
+		var $pos = from
+		while $pos + 1 < b.len() {
+			next = Bytes.byte(b, $pos + 1)
+			if Bytes.byte(b, $pos) == 0xFF and next != 0 and !(next >= 0xD0 and next <= 0xD7) return $pos
+			$pos = $pos + 1
+		}
+		b.len()
+	}
+
 	## Standard base64 (RFC 4648), padded.
 	base64 : List(U8) -> Str
 	base64 = |b| {
@@ -161,3 +227,14 @@ expect Bytes.latin1_bytes("caf\u(e9)") == Ok([0x63, 0x61, 0x66, 0xE9])
 expect Bytes.latin1_bytes("\u(201C)").is_err()
 
 expect Bytes.base64("Man".to_utf8()) == "TWFu" and Bytes.base64("Ma".to_utf8()) == "TWE=" and Bytes.base64("M".to_utf8()) == "TQ==" and Bytes.base64([]) == ""
+
+# An image's own end: past PNG's IEND chunk, past JPEG's end-of-image marker
+# (a stuffed FF 00 in the scan data doesn't end it).
+expect {
+	png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 1].concat("IHDR".to_utf8()).concat([7, 1, 2, 3, 4]).concat([0, 0, 0, 0]).concat("IEND".to_utf8()).concat([9, 9, 9, 9])
+	jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 1, 2, 0xFF, 0xDA, 0, 2, 5, 0xFF, 0, 6, 0xFF, 0xD9]
+	Bytes.image_end(png.concat([1, 2, 3])) == Known(png.len())
+		and Bytes.image_end(jpeg.concat([1, 2])) == Known(jpeg.len())
+		and Bytes.image_end([1, 2, 3]) == Missing
+		and Bytes.ends_like_image(jpeg) and Bytes.ends_like_image(png) and !Bytes.ends_like_image(png.concat([0]))
+}

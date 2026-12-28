@@ -210,8 +210,10 @@ the JSON, in `host/tag.go`: `problems()` and `notes()`.
   a repaired (`Fixed`) or unusable (`Invalid`) clean field, a field too big
   to read. Any problem makes `--check` exit 65.
 - A note is worth knowing but not wrong: a tag in an unusual place, a frame
-  stored compressed or encrypted (kept, not decoded). Notes never change
-  the exit status.
+  stored compressed or encrypted (kept, not decoded), a picture frame that
+  runs past its image's end (an older tag's frames buried after it; the
+  host reads a picture frame whole only when its last bytes aren't an image
+  end marker). Notes never change the exit status.
 
 A new check goes in one or the other by that test: would a careful tagger
 have written this? If not, it's a problem.

@@ -427,7 +427,7 @@ Id3 :: [].{
 				# ID3v2.2 pictures name the format in 3 bytes instead of a MIME type.
 				format = Bytes.latin1(d.sublist({ start: 1, len: 3 }))
 				desc = Id3.take_term(d, 5, enc)
-				Picture({ mime: format, kind: Bytes.byte(d, 4).to_u32(), desc: Id3.decode(desc.value, enc), size: Bytes.sat_sub(d.len(), desc.next), data: d.drop_first(desc.next) })
+				Picture({ mime: format, kind: Bytes.byte(d, 4).to_u32(), desc: Id3.decode(desc.value, enc), size: Bytes.sat_sub(d.len(), desc.next), data: d.drop_first(desc.next), after: Id3.after_image(d.drop_first(desc.next)) })
 			}
 			"TXXX" => {
 				desc = Id3.take_term(d, 1, enc)
@@ -439,7 +439,7 @@ Id3 :: [].{
 			"APIC" => {
 				mime = Id3.take_term(d, 1, 0)
 				desc = Id3.take_term(d, mime.next + 1, enc)
-				Picture({ mime: Bytes.latin1(mime.value), kind: Bytes.byte(d, mime.next).to_u32(), desc: Id3.decode(desc.value, enc), size: Bytes.sat_sub(d.len(), desc.next), data: d.drop_first(desc.next) })
+				Picture({ mime: Bytes.latin1(mime.value), kind: Bytes.byte(d, mime.next).to_u32(), desc: Id3.decode(desc.value, enc), size: Bytes.sat_sub(d.len(), desc.next), data: d.drop_first(desc.next), after: Id3.after_image(d.drop_first(desc.next)) })
 			}
 			"WXXX" => {
 				desc = Id3.take_term(d, 1, enc)
@@ -465,6 +465,42 @@ Id3 :: [].{
 			}
 			_ => Unknown({ preview: Id3.peek(d) })
 		}
+	}
+
+	## What a picture frame holds past its image's own end: the byte count,
+	## and the frames there, walked with ID3v2.3 or ID3v2.4 sizes, whichever
+	## reads more. Missing when the frame ends like an image, when the image's
+	## end can't be found, or when only zero bytes follow it, which is
+	## padding.
+	after_image : List(U8) -> Model.Opt({ size : U64, frames : List(Str) })
+	after_image = |image| {
+		if Bytes.ends_like_image(image) return Missing
+		match Bytes.image_end(image) {
+			Known(end) if image.drop_first(end).any(|x| x != 0) => {
+				rest = image.drop_first(end)
+				plain = Id3.frame_ids(rest, 3)
+				safe = Id3.frame_ids(rest, 4)
+				Known({ size: rest.len(), frames: if (plain.len() >= safe.len()) plain else safe })
+			}
+			_ => Missing
+		}
+	}
+
+	## The IDs of the frames that follow one another in `b`, after any zero
+	## bytes it starts with, up to the first header that isn't a frame. A
+	## frame cut off by the end of `b` still counts, and ends the walk.
+	frame_ids : List(U8), U8 -> List(Str)
+	frame_ids = |b, major| {
+		var $pos = b.find_first_index(|x| x != 0) ?? b.len()
+		var $ids = []
+		while $pos + 10 <= b.len() and $ids.len() < Id3.max_frames {
+			id = b.sublist({ start: $pos, len: 4 })
+			size = if (major == 4) Id3.syncsafe(b, $pos + 4) else Bytes.be32(b, $pos + 4)
+			if !Id3.valid_id(id) or size == 0 break
+			$ids = $ids.append(Bytes.latin1(id))
+			$pos = $pos + 10 + size
+		}
+		$ids
 	}
 
 	## A COMM or USLT body: language, description, and the text, checked and
@@ -1037,7 +1073,7 @@ expect {
 		and Model.date_text(c) == Known("1999-12-24")
 		and Model.clean_year(c) == Known(1999)
 		and c.rating == Known(Popm(196))
-		and (t.frames.get(9) ?? { id: "", offset: 0, size: 0, flags: [], warnings: [], encoding: Missing, body: Encrypted }).body == Picture({ mime: "image/png", kind: 3, desc: "front", size: 4, data: [1, 2, 3, 4] })
+		and (t.frames.get(9) ?? { id: "", offset: 0, size: 0, flags: [], warnings: [], encoding: Missing, body: Encrypted }).body == Picture({ mime: "image/png", kind: 3, desc: "front", size: 4, data: [1, 2, 3, 4], after: Missing })
 		and t.clean.pictures == 1
 }
 
@@ -1435,4 +1471,27 @@ expect {
 		Ok({ body: TooBig({ size: stored_size, unsync: TagUnsynchronized }), offset, .. }) => stored_size == stored.len() and offset == 20
 		_ => False
 	}
+}
+
+# A picture frame that runs past its image's end holds what's there: the
+# byte count and the frames an earlier tag left behind.
+expect {
+	png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0].concat("IEND".to_utf8()).concat([1, 2, 3, 4])
+	old = "TIT2".to_utf8().concat([0, 0, 0, 3, 0, 0, 0, 0x41, 0x42]).concat("TBPM".to_utf8()).concat([0, 0, 0, 4, 0, 0, 0, 0x31, 0x32, 0x30])
+	body = [0].concat("image/png".to_utf8()).concat([0, 3, 0]).concat(png).concat(old)
+	frame = "APIC".to_utf8().concat([0, 0, 0, body.len().to_u8_wrap(), 0, 0]).concat(body)
+	t = Id3.read([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, frame.len().to_u8_wrap()].concat(frame))
+	clean = "APIC".to_utf8().concat([0, 0, 0, (body.len() - old.len()).to_u8_wrap(), 0, 0]).concat(body.take_first(body.len() - old.len()))
+	plain = Id3.read([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, clean.len().to_u8_wrap()].concat(clean))
+	match (t.frames.first(), plain.frames.first()) {
+		(Ok({ body: Picture(p), .. }), Ok({ body: Picture(q), .. })) => p.after == Known({ size: old.len(), frames: ["TIT2", "TBPM"] }) and q.after == Missing
+		_ => False
+	}
+}
+
+# Buried frames are found past zero bytes, and a frame cut off by the end of
+# the picture frame still counts.
+expect {
+	cut = [0].concat("PRIV".to_utf8()).concat([0, 0, 0x10, 0, 0, 0]).concat("TRAKTOR4".to_utf8()).concat([0, 1, 2])
+	Id3.frame_ids(cut, 3) == ["PRIV"] and Id3.frame_ids([0, 0, 0], 3) == []
 }

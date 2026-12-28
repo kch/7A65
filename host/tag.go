@@ -156,6 +156,13 @@ type Raw struct {
 // Frame is one frame of an ID3v2 tag, one field of an ID3v1 tag, or one
 // comment or metadata block of a FLAC file. Which fields are set depends on
 // Type.
+// AfterImage is what a picture frame holds past its image's end: the byte
+// count and the frames found there, left by an earlier tag.
+type AfterImage struct {
+	Size   uint64   `json:"size"`
+	Frames []string `json:"frames"`
+}
+
 type Frame struct {
 	ID string `json:"id"`
 	// Where the bytes Size counts start, from the start of the tag.
@@ -187,6 +194,8 @@ type Frame struct {
 	// How a frame too big to read is stored unsynchronized: "no", or by the
 	// whole "tag" or the "frame" itself.
 	Unsynchronized string `json:"unsynchronized"`
+	// What a picture frame holds past its image's own end.
+	AfterImage *AfterImage `json:"after_image"`
 }
 
 // decodeTag decodes the parser's JSON for one tag.
@@ -223,6 +232,15 @@ func placeNote(n string) bool {
 	return strings.Contains(n, " follows ") || strings.Contains(n, "in the middle of the file")
 }
 
+// afterImageText describes what a picture frame holds past its image.
+func afterImageText(a *AfterImage) string {
+	s := "picture frame runs " + bytesText(a.Size) + " past its image"
+	if len(a.Frames) > 0 {
+		s += ", holding frames " + strings.Join(a.Frames, " ")
+	}
+	return s
+}
+
 // notes lists what --check --notes adds: things worth knowing that are not
 // problems, so they never change the exit status. Tags in unusual places,
 // and frames stored compressed or encrypted, which are kept but not decoded.
@@ -237,6 +255,9 @@ func (r FileResult) notes() []string {
 		for _, f := range t.Frames {
 			if f.Type == "compressed" || f.Type == "encrypted" {
 				out = append(out, tagName(t)+" "+f.ID+": "+f.Type+", not decoded")
+			}
+			if a := f.AfterImage; a != nil {
+				out = append(out, tagName(t)+" "+f.ID+": "+afterImageText(a))
 			}
 		}
 	}

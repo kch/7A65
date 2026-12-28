@@ -214,7 +214,7 @@ Flac :: [].{
 		])
 		{
 			warnings: length_warning.concat(other_warnings),
-			body: Picture({ mime: mime.text, kind: U64.min(kind, 4294967295).to_u32_wrap(), desc: desc.text, size: data.len(), data }),
+			body: Picture({ mime: mime.text, kind: U64.min(kind, 4294967295).to_u32_wrap(), desc: desc.text, size: data.len(), data, after: Missing }),
 		}
 	}
 

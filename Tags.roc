@@ -192,7 +192,10 @@ Tags :: [].{
 				("picture_name", JsonOut.str(Names.picture(p.kind))),
 				("desc", JsonOut.str(p.desc)),
 				("data_size", JsonOut.num(p.size)),
-			],
+			].concat(match p.after {
+				Known(a) => [("after_image", JsonOut.obj([("size", JsonOut.num(a.size)), ("frames", JsonOut.strs(a.frames))]))]
+				Missing => []
+			}),
 		)
 		Url(u) => ("url", [("url", JsonOut.str(u))])
 		UserUrl({ desc, url }) => ("user-url", [("desc", JsonOut.str(desc)), ("url", JsonOut.str(url))])
@@ -340,7 +343,7 @@ expect {
 	t.kind == Id3v2({ major: 2, revision: 0 })
 		and t.clean.title == Known("Old Title")
 		and t.clean.artist == Known("Old Artist")
-		and pic.body == Picture({ mime: "JPG", kind: 3, desc: "", size: 2, data: [9, 9] })
+		and pic.body == Picture({ mime: "JPG", kind: 3, desc: "", size: 2, data: [9, 9], after: Missing })
 		and Tags.cover(tag) == [9, 9]
 }
 

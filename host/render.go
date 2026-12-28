@@ -169,6 +169,9 @@ func frameText(f Frame) string {
 		if d := str(f.Desc); d != "" {
 			s += ", " + quote(d)
 		}
+		if a := f.AfterImage; a != nil {
+			s += "; " + afterImageText(a)
+		}
 		return s
 	case "url":
 		return f.URL

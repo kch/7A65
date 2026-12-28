@@ -140,7 +140,7 @@ Model :: [].{
 		UserText({ desc : Str, values : List(TextValue) }),
 		Comment(Note),
 		Lyrics(Note),
-		Picture({ mime : Str, kind : U32, desc : Str, size : U64, data : List(U8) }),
+		Picture(Picture),
 		Url(Str),
 		UserUrl({ desc : Str, url : Str }),
 		Popularimeter({ email : Str, rating : U8, count : U64 }),
@@ -792,8 +792,13 @@ Model :: [].{
 
 	# Frames.
 
+	## A picture, and what its frame holds past the image's own end, when
+	## anything: the byte count and the frames found there, which an earlier
+	## tag left behind when a tagger gave the picture too big a size.
+	Picture : { mime : Str, kind : U32, desc : Str, size : U64, data : List(U8), after : Opt({ size : U64, frames : List(Str) }) }
+
 	## A frame's picture, when it holds one.
-	picture_of : Frame -> Try({ mime : Str, kind : U32, desc : Str, size : U64, data : List(U8) }, [NotPicture])
+	picture_of : Frame -> Try(Picture, [NotPicture])
 	picture_of = |f| match f.body {
 		Picture(p) => Ok(p)
 		_ => Err(NotPicture)

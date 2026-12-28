@@ -787,10 +787,18 @@ func sparseID3(at func(int64, int64) ([]byte, error), off, n int64) ([]byte, err
 		}
 		// Past the head the bytes stay zero, which the parser would read as a
 		// terminator: a head that doesn't hold the whole MIME type and
-		// description means reading the rest of the frame.
-		if full := min(data+size, end); stop < full && !pictureHeadEnds(buf[data:stop], id == "PIC") {
-			if err := fill(stop, full); err != nil {
+		// description means reading the rest of the frame. So does a frame
+		// that doesn't end the way an image does, since the parser looks for
+		// what lies past the image's own end.
+		if full := min(data+size, end); stop < full {
+			tail := max(stop, full-imageTail)
+			if err := fill(tail, full); err != nil {
 				return nil, err
+			}
+			if !pictureHeadEnds(buf[data:stop], id == "PIC") || !endsLikeImage(buf[tail:full]) {
+				if err := fill(stop, full); err != nil {
+					return nil, err
+				}
 			}
 		}
 		pos = data + size
@@ -803,6 +811,24 @@ func sparseID3(at func(int64, int64) ([]byte, error), off, n int64) ([]byte, err
 // parser looks for them. An ID3v2.2 picture names its format in three bytes
 // instead of a MIME type. In UTF-16 (encodings 1 and 2) the description ends
 // with two NULs at an even offset from its start.
+// imageTail is how many bytes at a picture frame's end the sparse read
+// keeps, enough to hold an image's end marker.
+const imageTail = 16
+
+// endsLikeImage reports whether a picture frame's last bytes are an image's
+// end: JPEG's end-of-image marker, PNG's IEND chunk with its checksum, or
+// GIF's trailer.
+func endsLikeImage(tail []byte) bool {
+	n := len(tail)
+	switch {
+	case bytes.HasSuffix(tail, []byte{0xFF, 0xD9}):
+		return true
+	case n >= 8 && string(tail[n-8:n-4]) == "IEND":
+		return true
+	}
+	return bytes.HasSuffix(tail, []byte{0x3B})
+}
+
 func pictureHeadEnds(head []byte, v22 bool) bool {
 	if len(head) == 0 {
 		return false

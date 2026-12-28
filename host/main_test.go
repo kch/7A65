@@ -678,7 +678,8 @@ func TestSparsePictures(t *testing.T) {
 // Picture data past the first kilobyte stays unread in every ID3v2 version,
 // including ID3v2.4 frames whose syncsafe and plain sizes differ.
 func TestSparseSkipsPictureData(t *testing.T) {
-	big := bytes.Repeat([]byte{0xAB}, 50000)
+	// Image data that ends the way a JPEG does, so the frame ends with its image.
+	big := append(bytes.Repeat([]byte{0xAB}, 49998), 0xFF, 0xD9)
 	apic := append(append([]byte{0}, "image/jpeg\x00\x03front\x00"...), big...)
 	for name, tag := range map[string][]byte{
 		"v2.3": v23Tag(frame23("TIT2", text("Three")), frame23("APIC", apic)),
@@ -918,5 +919,24 @@ func TestSparseGroupedPicture(t *testing.T) {
 	sparse, _ := json.Marshal(readFileWith(path, false, false).Tags)
 	if !bytes.Equal(full, sparse) {
 		t.Errorf("sparse read differs:\n%s\n%s", full, sparse)
+	}
+}
+
+// A picture frame running past its image's end is a note listing the frames
+// buried there; the sparse read gives the same as a full read.
+func TestPictureRunsPastImage(t *testing.T) {
+	png := append([]byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0}, "IEND\x01\x02\x03\x04"...)
+	png = append(append(png[:8:8], bytes.Repeat([]byte{0, 0, 0, 2, 'd', 'a', 't', 'a', 1, 2, 9, 9, 9, 9}, 200)...), png[8:]...)
+	old := append(frame23("TIT2", text("Old")), frame23("PRIV", append([]byte("TRAKTOR4\x00"), bytes.Repeat([]byte{7}, 3000)...))...)
+	body := append(append([]byte{0}, "image/png\x00\x03\x00"...), append(png, old...)...)
+	path := writeFile(t, "p.mp3", v23Tag(frame23("TIT2", text("New")), frame23("APIC", body)), []byte{0xFF, 0xFB, 0x90, 0})
+	full, _ := json.Marshal(readFileWith(path, true, false).Tags)
+	sparse, _ := json.Marshal(readFileWith(path, false, false).Tags)
+	if !bytes.Equal(full, sparse) {
+		t.Errorf("sparse read differs:\n%s\n%s", full, sparse)
+	}
+	var out, errs bytes.Buffer
+	if code := runWith([]string{"--check", "--notes", path}, nil, &out, &errs, false); code != 0 || !strings.Contains(out.String(), "picture frame runs 3.0 KB past its image, holding frames TIT2 PRIV") {
+		t.Errorf("exit %d: %q", code, out.String())
 	}
 }

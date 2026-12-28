@@ -266,7 +266,7 @@ Mp4 :: [].{
 		if item.id == "covr" and !item.values.is_empty() {
 			return item.values.map(
 				|v| match v {
-					Image(code, mime, data) => { ..frame(Picture({ mime, kind: 3, desc: "", size: data.len(), data })), flags: [Mp4.type_name(code)] }
+					Image(code, mime, data) => { ..frame(Picture({ mime, kind: 3, desc: "", size: data.len(), data, after: Missing })), flags: [Mp4.type_name(code)] }
 					_ => frame(Unknown({ preview: Mp4.value_text(item.id, v) }))
 				},
 			)
@@ -610,7 +610,7 @@ expect {
 	ids == ["\u(a9)nam", "gnre", "covr", "----"]
 		and bodies.get(0) == Ok(Text([Model.plain("T")]))
 		and bodies.get(1) == Ok(Text([Model.plain("18 Rock")]))
-		and bodies.get(2) == Ok(Picture({ mime: "image/png", kind: 3, desc: "", size: 5, data: [0x89, 0x50, 0x4E, 0x47, 9] }))
+		and bodies.get(2) == Ok(Picture({ mime: "image/png", kind: 3, desc: "", size: 5, data: [0x89, 0x50, 0x4E, 0x47, 9], after: Missing }))
 		and bodies.get(3) == Ok(UserText({ desc: "com.apple.iTunes:initialkey", values: [Model.plain("Am")] }))
 		and t.clean.key == Model.key_from(Known("Am"))
 		and (t.frames.get(2) ?? { id: "", offset: 0, size: 0, flags: [], warnings: [], encoding: Missing, body: Unknown({ preview: "" }) }).flags == ["png"]

@@ -201,7 +201,7 @@ Ape :: [].{
 			_ if key.contains("back") => 4
 			_ => 0
 		}
-		Picture({ mime, kind, desc: Bytes.latin1(data.take_first(name_end)), size: image.len(), data: image })
+		Picture({ mime, kind, desc: Bytes.latin1(data.take_first(name_end)), size: image.len(), data: image, after: Missing })
 	}
 
 	magic_at : List(U8), U64 -> Bool
@@ -277,7 +277,7 @@ expect Ape.read("APETAGEX".to_utf8().concat(List.repeat(0xFF, 24))).frames.len()
 expect {
 	image = [0xFF, 0xD8, 0xFF, 0xE0]
 	body = Ape.cover("cover art (front)", "front.jpg".to_utf8().concat([0]).concat(image))
-	body == Picture({ mime: "image/jpeg", kind: 3, desc: "front.jpg", size: 4, data: image })
+	body == Picture({ mime: "image/jpeg", kind: 3, desc: "front.jpg", size: 4, data: image, after: Missing })
 }
 
 # A text item over Model.max_text bytes is not decoded: its frame says it is

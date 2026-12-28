@@ -104,7 +104,8 @@ When several things go wrong, the most serious one wins.
     --cover     with --brief, the cover beside them
     --check     quiet for good files, one line for the rest
     --notes     with --check, also list what isn't wrong but worth knowing:
-                tags in odd places, frames stored compressed or encrypted
+                tags in odd places, frames stored compressed or encrypted,
+                cover pictures holding an older tag's leftovers
     --json      JSON even on a terminal
     --text      readable text with no color, even when piped
     --color     colored text even when piped or with NO_COLOR set
