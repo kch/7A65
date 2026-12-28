@@ -226,6 +226,13 @@ shadowing included, so a local can't reuse a name from an outer scope.
   `./tags --json` before and after a change with `jq -S -c` on each line.
   An unchanged output is the bar for any refactor.
 
+For each bug fix, put the bug back by hand and check that the new test
+fails, then restore the fix, before committing: a test that passes with
+the bug in place guards nothing. Keep each new `expect` to one claim
+where practical. A failing expect prints its expression and the values
+of top-level constants it names, not what its calls returned, so when
+`expect f(a) == x and g(b) == y` fails, nothing says which half broke.
+
 All fixtures are synthetic. Never commit real music or real tags.
 
 ## Style
