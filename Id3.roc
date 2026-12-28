@@ -25,22 +25,18 @@ Id3 :: [].{
 	## when none is marked front cover; empty when it holds no picture.
 	cover : List(U8) -> List(U8)
 	cover = |bytes| {
-		var $front = []
-		var $first = []
-		for f in Id3.read(bytes).frames {
-			match f.body {
-				Picture(p) => {
-					if p.kind == 3 and $front.is_empty() {
-						$front = p.data
-					} else {}
-					if $first.is_empty() {
-						$first = p.data
-					} else {}
-				}
-				_ => {}
-			}
+		images = Id3.read(bytes).frames.keep_oks(Id3.picture_of).keep_if(|p| !p.data.is_empty())
+		front = images.find_first(|p| p.kind == 3)
+		match front {
+			Ok(p) => p.data
+			Err(_) => images.first().map_ok(|p| p.data) ?? []
 		}
-		if ($front.is_empty()) $first else $front
+	}
+
+	picture_of : Model.Frame -> Try({ mime : Str, kind : U32, desc : Str, size : U64, data : List(U8) }, [NotPicture])
+	picture_of = |f| match f.body {
+		Picture(p) => Ok(p)
+		_ => Err(NotPicture)
 	}
 
 	## The typed tag for one tag region.
@@ -55,14 +51,7 @@ Id3 :: [].{
 	## A POPM play counter: a big-endian number of any length, held at the
 	## largest U64 when it has more than 8 bytes of value.
 	counter : List(U8) -> U64
-	counter = |bytes| {
-		var $n = 0
-		for b in bytes {
-			if $n > U64.highest // 256 return U64.highest
-			$n = $n * 256 + b.to_u64()
-		}
-		$n
-	}
+	counter = |bytes| bytes.fold_until(0, |n, b| if (n > U64.highest // 256) Break(U64.highest) else Continue(n * 256 + b.to_u64()))
 
 	## The typed tag for a region, picked by the magic it starts with.
 	read_magic : List(U8) -> Model.Tag
@@ -94,120 +83,93 @@ Id3 :: [].{
 		declared = Id3.syncsafe(raw, 6)
 		available = Bytes.sat_sub(raw.len(), 10)
 		stored = raw.sublist({ start: 10, len: U64.min(declared, available) })
-		var $warnings = []
-		if declared > available {
-			$warnings = $warnings.append("tag says ${declared.to_str()} bytes, region holds ${available.to_str()}")
-		} else {
-			{}
-		}
+		size_warning = Model.texts_if([(declared > available, "tag says ${declared.to_str()} bytes, region holds ${available.to_str()}")])
 		flags = Id3.v2_tag_flags(major, f)
+		unread = |why| {
+			kind: Id3v2({ major, revision }),
+			size: raw.len(),
+			flags,
+			warnings: size_warning.append(why),
+			frames: [],
+			clean: Model.empty_clean,
+		}
+		if major < 2 or major > 4 return unread("unsupported ID3v2 version, frames not read")
+		if major == 2 and Id3.flag_set(f, 0x40) return unread("compressed ID3v2.2 tag, frames not read")
+		# ID3v2.2 and 2.3 unsynchronize the whole tag; ID3v2.4 does it per frame.
 		tag_unsync = Id3.flag_set(f, 0x80)
-		if major < 2 or major > 4 {
-			{
-				kind: Id3v2({ major, revision }),
-				size: raw.len(),
-				flags,
-				warnings: $warnings.append("unsupported ID3v2 version, frames not read"),
-				frames: [],
-				clean: Model.empty_clean,
-			}
-		} else if major == 2 and Id3.flag_set(f, 0x40) {
-			{
-				kind: Id3v2({ major, revision }),
-				size: raw.len(),
-				flags,
-				warnings: $warnings.append("compressed ID3v2.2 tag, frames not read"),
-				frames: [],
-				clean: Model.empty_clean,
-			}
-		} else {
-			# ID3v2.2 and 2.3 unsynchronise the whole tag; ID3v2.4 does it per frame.
-			body = if (tag_unsync and major < 4) Id3.resync(stored) else stored
-			start =
-				if (major == 3 and Id3.flag_set(f, 0x40))
-					4 + Bytes.be32(body, 0)
-				else if (major == 4 and Id3.flag_set(f, 0x40))
-					Id3.syncsafe(body, 0)
-				else
-					0
-			walked = Id3.read_frames(body, start, major, tag_unsync)
-			frames = walked.frames
-			ext_warning = if (start > body.len()) ["extended header runs past the tag; frames not read"] else []
-			{
-				kind: Id3v2({ major, revision }),
-				size: raw.len(),
-				flags,
-				warnings: $warnings.concat(ext_warning).concat(walked.warnings).concat(Model.repeats(frames.map(|fr| fr.id).keep_if(Id3.single), "frame")),
-				frames,
-				clean: Id3.clean_v2(frames),
-			}
+		body = if (tag_unsync and major < 4) Id3.resync(stored) else stored
+		start =
+			if (major == 3 and Id3.flag_set(f, 0x40))
+				4 + Bytes.be32(body, 0)
+			else if (major == 4 and Id3.flag_set(f, 0x40))
+				Id3.syncsafe(body, 0)
+			else
+				0
+		walked = Id3.read_frames(body, start, major, tag_unsync)
+		frames = walked.frames
+		ext_warning = Model.texts_if([(start > body.len(), "extended header runs past the tag; frames not read")])
+		{
+			kind: Id3v2({ major, revision }),
+			size: raw.len(),
+			flags,
+			warnings: size_warning.concat(ext_warning).concat(walked.warnings).concat(Model.repeats(frames.map(|fr| fr.id).keep_if(Id3.single), "frame")),
+			frames,
+			clean: Id3.clean_v2(frames),
 		}
 	}
 
 	v2_tag_flags : U8, U8 -> List(Str)
-	v2_tag_flags = |major, f| {
-		var $out = []
-		if Id3.flag_set(f, 0x80) {
-			$out = $out.append("unsynchronized")
-		} else {}
-		if major == 2 and Id3.flag_set(f, 0x40) {
-			$out = $out.append("compressed")
-		} else {}
-		if major >= 3 and Id3.flag_set(f, 0x40) {
-			$out = $out.append("extended-header")
-		} else {}
-		if major >= 3 and Id3.flag_set(f, 0x20) {
-			$out = $out.append("experimental")
-		} else {}
-		if major == 4 and Id3.flag_set(f, 0x10) {
-			$out = $out.append("footer")
-		} else {}
-		$out
-	}
+	v2_tag_flags = |major, f|
+		Model.texts_if([
+			(Id3.flag_set(f, 0x80), "unsynchronized"),
+			(major == 2 and Id3.flag_set(f, 0x40), "compressed"),
+			(major >= 3 and Id3.flag_set(f, 0x40), "extended-header"),
+			(major >= 3 and Id3.flag_set(f, 0x20), "experimental"),
+			(major == 4 and Id3.flag_set(f, 0x10), "footer"),
+		])
 
 	read_frames : List(U8), U64, U8, Bool -> { frames : List(Model.Frame), warnings : List(Str) }
 	read_frames = |body, start, major, tag_unsync| {
-		n = body.len()
 		header = if (major == 2) 6 else 10
-		id_len = if (major == 2) 3 else 4
 		var $pos = start
 		var $frames = []
-		var $warnings = []
-		var $done = False
-		while !$done and $pos + header <= n {
-			if $frames.len() >= Id3.max_frames {
-				$warnings = $warnings.append("over ${Id3.max_frames.to_str()} frames; the rest of the tag not read")
-				$done = True
-			} else if Bytes.byte(body, $pos) == 0 {
-				$done = True
-			} else if Bytes.byte(body, $pos) == 0xFF and Bytes.byte(body, $pos + 1) >= 0xE0 {
-				# MPEG frame sync: the audio starts here, inside the tag's declared size.
-				$warnings = $warnings.append("audio starts at byte ${$pos.to_str()}, inside the tag's declared size")
-				$done = True
-			} else if !Id3.valid_id(body.sublist({ start: $pos, len: id_len })) and !Id3.lands_on_frame(body, $pos, major) {
-				$warnings = $warnings.append("unreadable frame ID at byte ${$pos.to_str()}, rest of tag skipped")
-				$done = True
-			} else {
-				id = Bytes.latin1(body.sublist({ start: $pos, len: id_len }))
-				odd_id = !Id3.valid_id(body.sublist({ start: $pos, len: id_len }))
-				size = Id3.frame_size(body, $pos, major)
-				f1 = if (major == 2) 0 else Bytes.byte(body, $pos + 8)
-				f2 = if (major == 2) 0 else Bytes.byte(body, $pos + 9)
-				data_start = $pos + header
-				room = Bytes.sat_sub(n, data_start)
-				data = body.sublist({ start: data_start, len: U64.min(size, room) })
-				parsed = Id3.read_frame(major, id, size, f1, f2, data, tag_unsync)
-				frame = if (odd_id) { ..parsed, warnings: parsed.warnings.append("unreadable frame ID, kept because its size lands on the next frame") } else parsed
-				$frames = $frames.append(
-					if (size > room)
-						{ ..frame, warnings: frame.warnings.append("frame says ${size.to_str()} bytes, ${room.to_str()} left in tag") }
-					else
-						frame,
-				)
-				$pos = data_start + size
+		while $pos + header <= body.len() {
+			if $frames.len() >= Id3.max_frames return { frames: $frames, warnings: ["over ${Id3.max_frames.to_str()} frames; the rest of the tag not read"] }
+			match Id3.frame_at(body, $pos, major, tag_unsync) {
+				Read(frame, next) => {
+					$frames = $frames.append(frame)
+					$pos = next
+				}
+				End(warnings) => return { frames: $frames, warnings }
 			}
 		}
-		{ frames: $frames, warnings: $warnings }
+		{ frames: $frames, warnings: [] }
+	}
+
+	## The frame at `pos` and where the next one starts, or the end of the
+	## frames, with a warning when they end early.
+	frame_at : List(U8), U64, U8, Bool -> [Read(Model.Frame, U64), End(List(Str))]
+	frame_at = |body, pos, major, tag_unsync| {
+		n = body.len()
+		header = if (major == 2) 6 else 10
+		id_bytes = body.sublist({ start: pos, len: if (major == 2) 3 else 4 })
+		if Bytes.byte(body, pos) == 0 return End([])
+		# MPEG frame sync: the audio starts here, inside the tag's declared size.
+		if Bytes.byte(body, pos) == 0xFF and Bytes.byte(body, pos + 1) >= 0xE0 return End(["audio starts at byte ${pos.to_str()}, inside the tag's declared size"])
+		odd_id = !Id3.valid_id(id_bytes)
+		if odd_id and !Id3.lands_on_frame(body, pos, major) return End(["unreadable frame ID at byte ${pos.to_str()}, rest of tag skipped"])
+		size = Id3.frame_size(body, pos, major)
+		f1 = if (major == 2) 0 else Bytes.byte(body, pos + 8)
+		f2 = if (major == 2) 0 else Bytes.byte(body, pos + 9)
+		data_start = pos + header
+		room = Bytes.sat_sub(n, data_start)
+		data = body.sublist({ start: data_start, len: U64.min(size, room) })
+		parsed = Id3.read_frame(major, Bytes.latin1(id_bytes), size, f1, f2, data, tag_unsync)
+		damage = Model.texts_if([
+			(odd_id, "unreadable frame ID, kept because its size lands on the next frame"),
+			(size > room, "frame says ${size.to_str()} bytes, ${room.to_str()} left in tag"),
+		])
+		Read({ ..parsed, warnings: parsed.warnings.concat(damage) }, data_start + size)
 	}
 
 	## The declared size of the frame at `pos`, by version.
@@ -228,13 +190,9 @@ Id3 :: [].{
 		header = if (major == 2) 6 else 10
 		id_len = if (major == 2) 3 else 4
 		next = pos + header + Id3.frame_size(body, pos, major)
-		if next == body.len() {
-			True
-		} else if next + id_len > body.len() {
-			False
-		} else {
-			Bytes.byte(body, next) == 0 or Id3.valid_id(body.sublist({ start: next, len: id_len }))
-		}
+		if next == body.len() return True
+		if next + id_len > body.len() return False
+		Bytes.byte(body, next) == 0 or Id3.valid_id(body.sublist({ start: next, len: id_len }))
 	}
 
 	## The most frames read from one tag, so a tag of millions of tiny frames
@@ -276,90 +234,69 @@ Id3 :: [].{
 	}
 
 	read_frame : U8, Str, U64, U8, U8, List(U8), Bool -> Model.Frame
-	read_frame = |major, id, size, f1, f2, data, tag_unsync| {
-		if major == 2 {
-			{ id, size, flags: [], warnings: [], body: Id3.read_body(major, id, data) }
-		} else if major == 3 {
-			compressed = Id3.flag_set(f2, 0x80)
-			encrypted = Id3.flag_set(f2, 0x40)
-			grouped = Id3.flag_set(f2, 0x20)
-			var $flags = []
-			if Id3.flag_set(f1, 0x80) {
-				$flags = $flags.append("discard-on-tag-change")
-			} else {}
-			if Id3.flag_set(f1, 0x40) {
-				$flags = $flags.append("discard-on-file-change")
-			} else {}
-			if Id3.flag_set(f1, 0x20) {
-				$flags = $flags.append("read-only")
-			} else {}
-			if compressed {
-				$flags = $flags.append("compressed")
-			} else {}
-			if encrypted {
-				$flags = $flags.append("encrypted")
-			} else {}
-			if grouped {
-				$flags = $flags.append("grouped")
-			} else {}
-			skip = (if (compressed) 4 else 0) + (if (encrypted) 1 else 0) + (if (grouped) 1 else 0)
-			payload = data.drop_first(skip)
-			body =
-				if (encrypted)
-					Encrypted
-				else if (compressed)
-					Compressed
-				else
-					Id3.read_body(major, id, payload)
-			{ id, size, flags: $flags, warnings: [], body }
-		} else {
-			grouped = Id3.flag_set(f2, 0x40)
-			compressed = Id3.flag_set(f2, 0x08)
-			encrypted = Id3.flag_set(f2, 0x04)
-			unsync = Id3.flag_set(f2, 0x02)
-			length_given = Id3.flag_set(f2, 0x01)
-			var $flags = []
-			if Id3.flag_set(f1, 0x40) {
-				$flags = $flags.append("discard-on-tag-change")
-			} else {}
-			if Id3.flag_set(f1, 0x20) {
-				$flags = $flags.append("discard-on-file-change")
-			} else {}
-			if Id3.flag_set(f1, 0x10) {
-				$flags = $flags.append("read-only")
-			} else {}
-			if grouped {
-				$flags = $flags.append("grouped")
-			} else {}
-			if compressed {
-				$flags = $flags.append("compressed")
-			} else {}
-			if encrypted {
-				$flags = $flags.append("encrypted")
-			} else {}
-			if unsync {
-				$flags = $flags.append("unsynchronized")
-			} else {}
-			if length_given {
-				$flags = $flags.append("data-length")
-			} else {}
-			skip = (if (grouped) 1 else 0) + (if (encrypted) 1 else 0) + (if (length_given) 4 else 0)
-			stored = data.drop_first(skip)
-			# Unsynchronized data never holds 0xFF followed by 0xE0 or more; data that
-			# does was written raw whatever the flag says, and is read as stored.
-			flagged = unsync or tag_unsync
-			raw_anyway = flagged and major == 4 and !Id3.looks_unsynchronized(stored)
-			payload = if (flagged and !raw_anyway) Id3.resync(stored) else stored
-			body =
-				if (encrypted)
-					Encrypted
-				else if (compressed)
-					Compressed
-				else
-					Id3.read_body(major, id, payload)
-			warnings = if (raw_anyway) ["unsynchronization flag set, but the data was written raw; read as stored"] else []
-			{ id, size, flags: $flags, warnings, body }
-		}
+	read_frame = |major, id, size, f1, f2, data, tag_unsync| match major {
+		2 => { id, size, flags: [], warnings: [], body: Id3.read_body(major, id, data) }
+		3 => Id3.read_v23_frame(id, size, f1, f2, data)
+		_ => Id3.read_v24_frame(id, size, f1, f2, data, tag_unsync)
+	}
+
+	read_v23_frame : Str, U64, U8, U8, List(U8) -> Model.Frame
+	read_v23_frame = |id, size, f1, f2, data| {
+		compressed = Id3.flag_set(f2, 0x80)
+		encrypted = Id3.flag_set(f2, 0x40)
+		grouped = Id3.flag_set(f2, 0x20)
+		flags = Model.texts_if([
+			(Id3.flag_set(f1, 0x80), "discard-on-tag-change"),
+			(Id3.flag_set(f1, 0x40), "discard-on-file-change"),
+			(Id3.flag_set(f1, 0x20), "read-only"),
+			(compressed, "compressed"),
+			(encrypted, "encrypted"),
+			(grouped, "grouped"),
+		])
+		skip = (if (compressed) 4 else 0) + (if (encrypted) 1 else 0) + (if (grouped) 1 else 0)
+		body =
+			if (encrypted)
+				Encrypted
+			else if (compressed)
+				Compressed
+			else
+				Id3.read_body(3, id, data.drop_first(skip))
+		{ id, size, flags, warnings: [], body }
+	}
+
+	read_v24_frame : Str, U64, U8, U8, List(U8), Bool -> Model.Frame
+	read_v24_frame = |id, size, f1, f2, data, tag_unsync| {
+		grouped = Id3.flag_set(f2, 0x40)
+		compressed = Id3.flag_set(f2, 0x08)
+		encrypted = Id3.flag_set(f2, 0x04)
+		unsync = Id3.flag_set(f2, 0x02)
+		length_given = Id3.flag_set(f2, 0x01)
+		flags = Model.texts_if([
+			(Id3.flag_set(f1, 0x40), "discard-on-tag-change"),
+			(Id3.flag_set(f1, 0x20), "discard-on-file-change"),
+			(Id3.flag_set(f1, 0x10), "read-only"),
+			(grouped, "grouped"),
+			(compressed, "compressed"),
+			(encrypted, "encrypted"),
+			(unsync, "unsynchronized"),
+			(length_given, "data-length"),
+		])
+		skip = (if (grouped) 1 else 0) + (if (encrypted) 1 else 0) + (if (length_given) 4 else 0)
+		stored = data.drop_first(skip)
+		# Unsynchronized data never holds 0xFF followed by 0xE0 or more; data that
+		# does was written raw whatever the flag says, and is read as stored.
+		flagged = unsync or tag_unsync
+		raw_anyway = flagged and !Id3.looks_unsynchronized(stored)
+		payload = if (flagged and !raw_anyway) Id3.resync(stored) else stored
+		body =
+			if (encrypted)
+				Encrypted
+			else if (compressed)
+				Compressed
+			else
+				Id3.read_body(4, id, payload)
+		warnings = Model.texts_if([(raw_anyway, "unsynchronization flag set, but the data was written raw; read as stored")])
+		{ id, size, flags, warnings, body }
 	}
 
 	## True for frames a tag should hold once: text frames other than TXXX.
@@ -370,62 +307,64 @@ Id3 :: [].{
 
 	## True when `b` has no 0xFF followed by 0xE0 or more, as unsynchronized data must.
 	looks_unsynchronized : List(U8) -> Bool
-	looks_unsynchronized = |b| {
-		var $prev = 0
-		for x in b {
-			if $prev == 0xFF and x >= 0xE0 return False
-			$prev = x
-		}
-		True
-	}
+	looks_unsynchronized = |b| !List.map2(b, b.drop_first(1), |prev, x| prev == 0xFF and x >= 0xE0).contains(True)
 
 	## The body of one frame, by what the frame ID says it holds.
 	read_body : U8, Str, List(U8) -> Model.Body
 	read_body = |major, raw_id, d| {
 		id = if (major == 2) Names.v23_id(raw_id) else raw_id
 		enc = Bytes.byte(d, 0)
-		if raw_id == "PIC" {
-			# ID3v2.2 pictures name the format in 3 bytes instead of a MIME type.
-			format = Bytes.latin1(d.sublist({ start: 1, len: 3 }))
-			desc = Id3.take_term(d, 5, enc)
-			Picture({ mime: format, kind: Bytes.byte(d, 4).to_u32(), desc: Id3.decode(desc.value, enc), size: Bytes.sat_sub(d.len(), desc.next), data: d.drop_first(desc.next) })
-		} else if id == "TXXX" {
-			desc = Id3.take_term(d, 1, enc)
-			UserText({ desc: Id3.decode(desc.value, enc), values: Id3.text_values(d.drop_first(desc.next), enc) })
-		} else if id.starts_with("T") {
-			Text(Id3.text_values(d.drop_first(1), enc))
-		} else if id == "COMM" or id == "USLT" {
-			lang = Bytes.latin1(d.sublist({ start: 1, len: 3 }))
-			desc = Id3.take_term(d, 4, enc)
-			text = Id3.take_term(d, desc.next, enc)
-			note = { lang, desc: Id3.decode(desc.value, enc), text: Id3.decode(text.value, enc) }
-			if (id == "COMM") Comment(note) else Lyrics(note)
-		} else if id == "APIC" {
-			mime = Id3.take_term(d, 1, 0)
-			desc = Id3.take_term(d, mime.next + 1, enc)
-			Picture({ mime: Bytes.latin1(mime.value), kind: Bytes.byte(d, mime.next).to_u32(), desc: Id3.decode(desc.value, enc), size: Bytes.sat_sub(d.len(), desc.next), data: d.drop_first(desc.next) })
-		} else if id == "WXXX" {
-			desc = Id3.take_term(d, 1, enc)
-			url = Id3.take_term(d, desc.next, 0)
-			UserUrl({ desc: Id3.decode(desc.value, enc), url: Bytes.latin1(url.value) })
-		} else if id.starts_with("W") {
-			Url(Bytes.latin1(Id3.take_term(d, 0, 0).value))
-		} else if id == "POPM" {
-			email = Id3.take_term(d, 0, 0)
-			plays = d.drop_first(email.next + 1)
-			Popularimeter({ email: Bytes.latin1(email.value), rating: Bytes.byte(d, email.next), count: Id3.counter(plays) })
-		} else if id == "UFID" or id == "PRIV" {
-			owner = Id3.take_term(d, 0, 0)
-			rest = d.drop_first(owner.next)
-			Owned({ owner: Bytes.latin1(owner.value), size: rest.len(), preview: Id3.peek(rest) })
-		} else if id == "GEOB" {
-			mime = Id3.take_term(d, 1, 0)
-			file = Id3.take_term(d, mime.next, enc)
-			desc = Id3.take_term(d, file.next, enc)
-			Object({ mime: Bytes.latin1(mime.value), file: Id3.decode(file.value, enc), desc: Id3.decode(desc.value, enc), size: Bytes.sat_sub(d.len(), desc.next) })
-		} else {
-			Unknown({ preview: Id3.peek(d) })
+		match id {
+			_ if raw_id == "PIC" => {
+				# ID3v2.2 pictures name the format in 3 bytes instead of a MIME type.
+				format = Bytes.latin1(d.sublist({ start: 1, len: 3 }))
+				desc = Id3.take_term(d, 5, enc)
+				Picture({ mime: format, kind: Bytes.byte(d, 4).to_u32(), desc: Id3.decode(desc.value, enc), size: Bytes.sat_sub(d.len(), desc.next), data: d.drop_first(desc.next) })
+			}
+			"TXXX" => {
+				desc = Id3.take_term(d, 1, enc)
+				UserText({ desc: Id3.decode(desc.value, enc), values: Id3.text_values(d.drop_first(desc.next), enc) })
+			}
+			_ if id.starts_with("T") => Text(Id3.text_values(d.drop_first(1), enc))
+			"COMM" => Comment(Id3.read_note(d, enc))
+			"USLT" => Lyrics(Id3.read_note(d, enc))
+			"APIC" => {
+				mime = Id3.take_term(d, 1, 0)
+				desc = Id3.take_term(d, mime.next + 1, enc)
+				Picture({ mime: Bytes.latin1(mime.value), kind: Bytes.byte(d, mime.next).to_u32(), desc: Id3.decode(desc.value, enc), size: Bytes.sat_sub(d.len(), desc.next), data: d.drop_first(desc.next) })
+			}
+			"WXXX" => {
+				desc = Id3.take_term(d, 1, enc)
+				url = Id3.take_term(d, desc.next, 0)
+				UserUrl({ desc: Id3.decode(desc.value, enc), url: Bytes.latin1(url.value) })
+			}
+			_ if id.starts_with("W") => Url(Bytes.latin1(Id3.take_term(d, 0, 0).value))
+			"POPM" => {
+				email = Id3.take_term(d, 0, 0)
+				plays = d.drop_first(email.next + 1)
+				Popularimeter({ email: Bytes.latin1(email.value), rating: Bytes.byte(d, email.next), count: Id3.counter(plays) })
+			}
+			"UFID" | "PRIV" => {
+				owner = Id3.take_term(d, 0, 0)
+				rest = d.drop_first(owner.next)
+				Owned({ owner: Bytes.latin1(owner.value), size: rest.len(), preview: Id3.peek(rest) })
+			}
+			"GEOB" => {
+				mime = Id3.take_term(d, 1, 0)
+				file = Id3.take_term(d, mime.next, enc)
+				desc = Id3.take_term(d, file.next, enc)
+				Object({ mime: Bytes.latin1(mime.value), file: Id3.decode(file.value, enc), desc: Id3.decode(desc.value, enc), size: Bytes.sat_sub(d.len(), desc.next) })
+			}
+			_ => Unknown({ preview: Id3.peek(d) })
 		}
+	}
+
+	## A COMM or USLT body: language, description, text.
+	read_note : List(U8), U8 -> Model.Note
+	read_note = |d, enc| {
+		desc = Id3.take_term(d, 4, enc)
+		text = Id3.take_term(d, desc.next, enc)
+		{ lang: Bytes.latin1(d.sublist({ start: 1, len: 3 })), desc: Id3.decode(desc.value, enc), text: Id3.decode(text.value, enc) }
 	}
 
 	# ID3v1 and Enhanced TAG
@@ -446,15 +385,11 @@ Id3 :: [].{
 			[field("title", title), field("artist", artist), field("album", album), field("year", year), field("comment", comment)]
 				.concat(if (v11) [field("track", track.to_str())] else [])
 				.append(field("genre", if (genre_number == 255) "" else "${genre_number.to_str()} ${if (genre == "") "Unknown" else genre}"))
-		var $warnings = []
-		if b.len() < 128 {
-			$warnings = $warnings.append("ID3v1 tag is ${b.len().to_str()} bytes, not 128")
-		} else {}
 		{
 			kind: Id3v1({ track: v11 }),
 			size: b.len(),
 			flags: [],
-			warnings: $warnings,
+			warnings: if (b.len() < 128) ["ID3v1 tag is ${b.len().to_str()} bytes, not 128"] else [],
 			frames,
 			clean: {
 				..Model.empty_clean,
@@ -546,10 +481,7 @@ Id3 :: [].{
 			},
 			composer: text(["TCOM", "TCM"]),
 			grouping: text(["TIT1", "TT1"]),
-			pictures: frames.keep_if(|f| match f.body {
-				Picture(_) => True
-				_ => False
-			}).len(),
+			pictures: frames.keep_oks(Id3.picture_of).len(),
 			lyrics: frames.any(|f| match f.body {
 				Lyrics(n) => n.text.trim() != ""
 				_ => False
@@ -559,24 +491,14 @@ Id3 :: [].{
 
 	## The values of the first text frame among `ids` that has text, joined.
 	first_text : List(Model.Frame), List(Str) -> Model.Opt(Str)
-	first_text = |frames, ids| {
-		var $found = Missing
-		for f in frames {
-			if $found == Missing and ids.contains(f.id) {
-				match f.body {
-					Text(values) => {
-						joined = Str.join_with(values.map(Str.trim).keep_if(|v| v != ""), "; ")
-						if joined != "" {
-							$found = Known(joined)
-						} else {}
-					}
-					_ => {}
-				}
-			} else {
-				{}
-			}
-		}
-		$found
+	first_text = |frames, ids|
+		Model.opt(frames.keep_if(|f| ids.contains(f.id)).keep_oks(Id3.text_of).map(Model.joined).find_first(|v| v != ""))
+
+	## A text frame's values.
+	text_of : Model.Frame -> Try(List(Str), [NotText])
+	text_of = |f| match f.body {
+		Text(values) => Ok(values)
+		_ => Err(NotText)
 	}
 
 	## TDRC in ID3v2.4; TYER with TDAT (DDMM) in ID3v2.3 and 2.2.
@@ -616,54 +538,30 @@ Id3 :: [].{
 	## the references refines them, so "(4)Eurodisco" gives both names.
 	genres_of : List(Model.Frame) -> List(Str)
 	genres_of = |frames| {
-		var $values = []
-		for f in frames {
-			if $values.is_empty() and (f.id == "TCON" or f.id == "TCO") {
-				match f.body {
-					Text(vs) => {
-						$values = vs
-					}
-					_ => {}
-				}
-			} else {
-				{}
-			}
-		}
-		var $out = []
-		for v in $values {
-			for name in Id3.genre_names(v.trim()) {
-				if $out.len() >= Model.max_values return $out
-				if name != "" and !$out.contains(name) {
-					$out = $out.append(name)
-				}
-			}
-		}
-		$out
+		values = frames.keep_if(|f| f.id == "TCON" or f.id == "TCO").keep_oks(Id3.text_of).find_first(|vs| !vs.is_empty()) ?? []
+		Model.distinct(values.join_map(|v| Id3.genre_names(v.trim())).keep_if(|name| name != ""))
 	}
 
 	genre_names : Str -> List(Str)
 	genre_names = |v| {
 		var $rest = v
-		var $out = []
-		var $done = False
-		while !$done and $rest.starts_with("(") and !$rest.starts_with("((") {
+		var $refs = []
+		while $rest.starts_with("(") and !$rest.starts_with("((") {
 			match $rest.drop_prefix("(").split_first(")") {
 				Ok({ before, after }) => {
-					$out = $out.append(Id3.genre_ref(before))
+					$refs = $refs.append(Id3.genre_ref(before))
 					$rest = after
 				}
-				Err(_) => {
-					$done = True
-				}
+				Err(_) => break
 			}
 		}
 		text = if ($rest.starts_with("((")) $rest.drop_prefix("(") else $rest
 		if (text == "")
-			$out
-		else if ($out.is_empty())
+			$refs
+		else if ($refs.is_empty())
 			[Id3.genre_ref(text)]
 		else
-			$out.append(text)
+			$refs.append(text)
 	}
 
 	genre_ref : Str -> Str
@@ -683,39 +581,31 @@ Id3 :: [].{
 	## iTunes data comment such as iTunNORM or iTunSMPB.
 	comment_of : List(Model.Frame) -> Model.Opt(Str)
 	comment_of = |frames| {
-		var $plain = Missing
-		var $other = Missing
-		for f in frames {
-			match f.body {
-				Comment({ desc, text, .. }) =>
-					if text.trim() == "" {
-						{}
-					} else if desc == "" and $plain == Missing {
-						$plain = Known(text.trim())
-					} else if !desc.starts_with("iTun") and $other == Missing {
-						$other = Known(text.trim())
-					} else {
-						{}
-					}
-				_ => {}
-			}
+		notes = frames.keep_oks(Id3.comment_note).keep_if(|n| n.text != "")
+		picked = match notes.find_first(|n| n.desc == "") {
+			Ok(plain) => Ok(plain)
+			Err(_) => notes.find_first(|n| !n.desc.starts_with("iTun"))
 		}
-		if ($plain != Missing) $plain else $other
+		Model.opt(picked.map_ok(|n| n.text))
+	}
+
+	## A comment frame's description and trimmed text.
+	comment_note : Model.Frame -> Try({ desc : Str, text : Str }, [NotComment])
+	comment_note = |f| match f.body {
+		Comment({ desc, text, .. }) => Ok({ desc, text: text.trim() })
+		_ => Err(NotComment)
 	}
 
 	first_rating : List(Model.Frame) -> Model.Opt(U8)
-	first_rating = |frames| {
-		var $found = Missing
-		for f in frames {
-			match f.body {
-				Popularimeter({ rating, .. }) => if $found == Missing {
-					$found = Known(rating)
-				} else {}
-				_ => {}
-			}
-		}
-		$found
-	}
+	first_rating = |frames|
+		Model.opt(
+			frames.keep_oks(
+				|f| match f.body {
+					Popularimeter({ rating, .. }) => Ok(rating)
+					_ => Err(NotRated)
+				},
+			).first(),
+		)
 
 	# Text
 
@@ -725,49 +615,46 @@ Id3 :: [].{
 	## In UTF-16 with a byte order mark, values after the first may leave the
 	## mark out; they take the first value's byte order.
 	text_values = |d, enc| {
-		var $out = []
-		var $pos = 0
-		var $enc = enc
-		while $pos < d.len() {
-			t = Id3.take_term(d, $pos, $enc)
-			$out = $out.append(Id3.decode(t.value, $enc))
-			if enc == 1 and $pos == 0 and t.value.starts_with([0xFE, 0xFF]) {
-				$enc = 2
-			}
-			$pos = t.next
+		values = Id3.terms(d, if (enc == 1 or enc == 2) 2 else 1)
+		rest_enc = match values.first() {
+			Ok(first) if enc == 1 and first.starts_with([0xFE, 0xFF]) => 2
+			_ => enc
 		}
-		$out
+		values.map_with_index(|v, i| Id3.decode(v, if (i == 0) enc else rest_enc))
+	}
+
+	## The strings in `d` between terminators `width` NULs wide, UTF-16 ones
+	## at even offsets. A final terminator ends the last string; it doesn't
+	## start an empty one.
+	terms : List(U8), U64 -> List(List(U8))
+	terms = |d, width| {
+		pieces = if (width == 1) d.split_on(0) else d.chunks_of(2).split_on([0, 0]).map(List.join)
+		if (pieces.last() == Ok([])) pieces.drop_last(1) else pieces
 	}
 
 	## The string starting at `start`, up to its terminator (one NUL, or two
 	## aligned NULs for UTF-16), and where the next string starts.
 	take_term : List(U8), U64, U8 -> { value : List(U8), next : U64 }
 	take_term = |d, start, enc| {
-		n = d.len()
-		wide = enc == 1 or enc == 2
-		if start >= n {
-			{ value: [], next: n }
-		} else {
-			var $i = start
-			var $end = n
-			while $end == n and (if (wide) $i + 1 < n else $i < n) {
-				if wide {
-					if Bytes.byte(d, $i) == 0 and Bytes.byte(d, $i + 1) == 0 {
-						$end = $i
-					} else {
-						$i = $i + 2
-					}
-				} else {
-					if Bytes.byte(d, $i) == 0 {
-						$end = $i
-					} else {
-						$i = $i + 1
-					}
-				}
-			}
-			next = if ($end == n) n else U64.min(n, $end + (if (wide) 2 else 1))
-			{ value: d.sublist({ start, len: $end - start }), next }
+		width = if (enc == 1 or enc == 2) 2 else 1
+		rest = d.drop_first(start)
+		match Id3.term_at(rest, width) {
+			Ok(i) => { value: rest.take_first(i), next: start + i + width }
+			Err(_) => { value: rest, next: d.len() }
 		}
+	}
+
+	## Where the first terminator in `d` starts: a NUL, or for UTF-16 two
+	## NULs at an even offset.
+	term_at : List(U8), U64 -> Try(U64, [NotFound])
+	term_at = |d, width| {
+		if width == 1 return d.find_first_index(|x| x == 0)
+		var $index = 0
+		while $index + 1 < d.len() {
+			if Bytes.byte(d, $index) == 0 and Bytes.byte(d, $index + 1) == 0 return Ok($index)
+			$index = $index + 2
+		}
+		Err(NotFound)
 	}
 
 	## Text in one of the four ID3v2 encodings: 0 Latin-1, 1 UTF-16 with a
@@ -811,17 +698,9 @@ Id3 :: [].{
 	## Undoes unsynchronization: every 0xFF 0x00 pair loses its 0x00.
 	resync : List(U8) -> List(U8)
 	resync = |b| {
-		var $out = List.with_capacity(b.len())
-		var $after_ff = False
-		for x in b {
-			if $after_ff and x == 0 {
-				$after_ff = False
-			} else {
-				$out = $out.append(x)
-				$after_ff = x == 0xFF
-			}
-		}
-		$out
+		# A dropped byte is 0x00, never 0xFF, so looking back at the input
+		# byte is the same as looking back at the output: FF 00 00 keeps one 00.
+		b.fold_with_index(List.with_capacity(b.len()), |out, x, i| if (x == 0 and i > 0 and Bytes.byte(b, i - 1) == 0xFF) out else out.append(x))
 	}
 
 	## Frame IDs are capital letters and digits.
