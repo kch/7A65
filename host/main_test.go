@@ -5,8 +5,10 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"image"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -147,7 +149,10 @@ func TestAPEAndLyrics3(t *testing.T) {
 	// Sizes that point outside the file.
 	bad := apeTag(apeItem("Title", 0, "x"))
 	binary.LittleEndian.PutUint32(bad[len(bad)-20:], 0xFFFFFFFF)
-	runJSON(t, writeFile(t, "bad.mp3", audio, bad), writeFile(t, "badl.mp3", []byte("LYRICSBEGIN999999LYRICS200")), writeFile(t, "cut.mp3", ape[:40]))
+	res := runJSON(t, writeFile(t, "bad.mp3", audio, bad), writeFile(t, "badl.mp3", []byte("LYRICSBEGIN999999LYRICS200")), writeFile(t, "cut.mp3", ape[:40]))
+	if !slices.ContainsFunc(res[0].Notes, func(n string) bool { return strings.Contains(n, "impossible size") }) {
+		t.Errorf("an APE size past the file gave notes %q", res[0].Notes)
+	}
 	if n := liveAllocs(); n != 0 {
 		t.Errorf("%d Roc allocations left", n)
 	}
@@ -409,5 +414,77 @@ func TestMP4(t *testing.T) {
 	}
 	if n := liveAllocs(); n != 0 {
 		t.Errorf("%d Roc allocations left", n)
+	}
+}
+
+// An APE tag with items and a footer but no header reads as APE.
+func TestAPEFooterOnly(t *testing.T) {
+	items := apeItem("Title", 0, "Footer Only")
+	footer := append([]byte("APETAGEX"), le32(2000)...)
+	footer = append(footer, le32(len(items)+32)...)
+	footer = append(footer, le32(1)...)
+	footer = append(footer, le32(0)...)
+	footer = append(footer, make([]byte, 8)...)
+	r := runJSON(t, writeFile(t, "f.mp3", []byte{0xFF, 0xFB, 0x90, 0}, items, footer))[0]
+	if got := kinds(r); got != "ape 2" {
+		t.Fatalf("footer-only APE read as %q", got)
+	}
+	if title := r.Tags[0].Clean.Title; title == nil || *title != "Footer Only" {
+		t.Errorf("title %v", title)
+	}
+}
+
+// A date that isn't one is left out and named in both views.
+func TestInvalidDateShown(t *testing.T) {
+	path := writeFile(t, "d.mp3", v23Tag(frame23("TYER", text("2006 / 2016"))), []byte{0xFF, 0xFB, 0x90, 0})
+	r := runJSON(t, path)[0]
+	c := r.Tags[0].Clean
+	if c.Date != nil || len(c.Invalid) != 1 || c.Invalid[0].Raw != "2006 / 2016" {
+		t.Fatalf("clean %+v", c)
+	}
+	var full, brief strings.Builder
+	render(&full, r, false)
+	renderBrief(&brief, r, false, false, false, false)
+	for name, out := range map[string]string{"full": full.String(), "brief": brief.String()} {
+		if !strings.Contains(out, "2006 / 2016 (not a date)") {
+			t.Errorf("%s view:\n%s", name, out)
+		}
+	}
+}
+
+// Wrapping keeps lines within the width, breaks at spaces, ignores color
+// escapes in the count, and indents continuations.
+func TestWrap(t *testing.T) {
+	lines := wrap("\x1b[2mName\x1b[0m one two three four", 12, 2)
+	for _, l := range lines {
+		if visible(l) > 12 {
+			t.Errorf("line %q is %d wide", l, visible(l))
+		}
+	}
+	if len(lines) < 2 || !strings.HasPrefix(lines[1], "  ") {
+		t.Errorf("lines %q", lines)
+	}
+	if got := wrap("short", 0, 2); len(got) != 1 {
+		t.Errorf("width 0 wrapped: %q", got)
+	}
+}
+
+// The cover box is square on screen and the picture keeps its shape.
+func TestCoverBox(t *testing.T) {
+	box := newCoverBox(13, 32)
+	if box.cols != coverCols || box.rows != 8 || box.w != 260 || box.h != 256 {
+		t.Errorf("box %+v", box)
+	}
+	wide := image.NewNRGBA(image.Rect(0, 0, 40, 10))
+	for i := range wide.Pix {
+		wide.Pix[i] = 255
+	}
+	out := fitted(wide, 40, 40)
+	if out.NRGBAAt(20, 0).A != 0 || out.NRGBAAt(20, 20).A == 0 {
+		t.Error("a wide picture should be centered with transparent rows above and below")
+	}
+	lines := blockCover(wide, newCoverBox(8, 16))
+	if len(lines) != 10 || !strings.Contains(strings.Join(lines, ""), "▀") {
+		t.Errorf("half-block cover: %d lines", len(lines))
 	}
 }

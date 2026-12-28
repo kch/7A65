@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 )
 
@@ -356,8 +357,16 @@ func readFileWith(path string, cover bool) FileResult {
 			return res
 		}
 		res.Tags = append(res.Tags, t)
-		if cover && res.Cover == nil && t.Clean.Pictures > 0 {
-			res.Cover = coverOf(r.Bytes)
+	}
+	if cover && len(res.Tags) > 0 {
+		// The cover comes from the tag the brief view speaks for when it has
+		// one, else from the first tag that does.
+		pick := slices.IndexFunc(res.Tags, func(t Tag) bool { return t.Offset == mainTag(res.Tags).Offset && t.Clean.Pictures > 0 })
+		if pick < 0 {
+			pick = slices.IndexFunc(res.Tags, func(t Tag) bool { return t.Clean.Pictures > 0 })
+		}
+		if pick >= 0 {
+			res.Cover = coverOf(regions[pick].Bytes)
 		}
 	}
 	return res

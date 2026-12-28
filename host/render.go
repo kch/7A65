@@ -62,6 +62,9 @@ func renderTag(w io.Writer, p palette, t Tag) {
 	field("track", position(c.Track, c.TrackTotal))
 	field("disc", position(c.Disc, c.DiscTotal))
 	field("date", str(c.Date))
+	if c.Year != nil {
+		field("year", strconv.FormatUint(*c.Year, 10))
+	}
 	for _, r := range c.Invalid {
 		fmt.Fprintf(w, "    %s%-12s%s %s%s%s %s(%s)%s\n", p.dim, r.Field, p.reset, p.red, clean(r.Raw), p.reset, p.dim, invalidNote(r.Field), p.reset)
 	}
@@ -69,6 +72,14 @@ func renderTag(w io.Writer, p palette, t Tag) {
 	field("comment", str(c.Comment))
 	field("bpm", str(c.BPM))
 	field("key", str(c.Key))
+	field("composer", str(c.Composer))
+	field("grouping", str(c.Grouping))
+	if c.Pictures > 0 {
+		field("pictures", strconv.FormatUint(c.Pictures, 10))
+	}
+	if c.Lyrics {
+		field("lyrics", "yes")
+	}
 	if c.Compilation != nil {
 		field("compilation", map[bool]string{true: "yes", false: "no"}[*c.Compilation])
 	}
@@ -76,10 +87,11 @@ func renderTag(w io.Writer, p palette, t Tag) {
 		field("rating", fmt.Sprintf("%s%s (%d)", strings.Repeat("★", int(*c.Stars)), strings.Repeat("☆", 5-int(*c.Stars)), *c.Rating))
 	}
 
-	if len(t.Frames) > 0 && (t.Kind == "id3v2" || t.Kind == "ape" || t.Kind == "lyrics3" || t.Kind == "flac" || t.Kind == "mp4") {
+	if len(t.Frames) > 0 {
+		// IDs line up: 4 wide for ID3 frames, up to 14 for named fields.
 		width := 4
-		if t.Kind == "flac" {
-			width = 14
+		for _, f := range t.Frames {
+			width = min(max(width, len([]rune(f.ID))), 14)
 		}
 		fmt.Fprintf(w, "    %sframes%s\n", p.dim, p.reset)
 		for _, f := range t.Frames {
@@ -87,10 +99,7 @@ func renderTag(w io.Writer, p palette, t Tag) {
 			if len(f.Flags) > 0 {
 				extra = " " + p.dim + "[" + strings.Join(f.Flags, ", ") + "]" + p.reset
 			}
-			value := frameText(f)
-			if t.Kind == "flac" {
-				value = cut(value)
-			}
+			value := cut(frameText(f))
 			fmt.Fprintf(w, "    %s%-*s%s  %s%s\n", p.green, width, clean(f.ID), p.reset, clean(value), extra)
 			for _, m := range f.Warnings {
 				fmt.Fprintf(w, "          %s! %s%s\n", p.yellow, clean(m), p.reset)
@@ -237,6 +246,8 @@ func renderBrief(w io.Writer, r FileResult, color, cover, kitty, terminal bool) 
 				return fmt.Sprintf("%d of %d", *n, *total)
 			case n != nil:
 				return strconv.FormatUint(*n, 10)
+			case total != nil:
+				return fmt.Sprintf("? of %d", *total)
 			}
 			return ""
 		}
