@@ -488,8 +488,10 @@ Mpeg :: [].{
 	}
 
 	## The bit rate in kbps: the average over the frames a walk counts, or
-	## over those a variable bit rate stream's info frame counts, else the
-	## first frame's.
+	## over those an info frame counts, else the first frame's. A constant
+	## bit rate stream's Info frame gives its own rate, unless the average
+	## differs by more than rounding: some writers (ffmpeg) put the Info
+	## frame of a low bit rate stream in a frame of a higher one, for room.
 	kbps : Model.MpegStream -> U64
 	kbps = |s| {
 		h = s.header
@@ -497,12 +499,22 @@ Mpeg :: [].{
 			Ok(Known(n)) => n
 			_ => h.kbps
 		}
+		constant = |frames, counted| {
+			mean = average(frames, counted)
+			if (U64.max(mean, h.kbps) - U64.min(mean, h.kbps) > Mpeg.kbps_rounding) mean else h.kbps
+		}
 		match s.length {
-			Counted({ info: Info, .. }) | PastInfo({ claim: { info: Info, .. }, .. }) | Sized(_) => h.kbps
+			Sized(_) => h.kbps
+			Counted({ info: Info, frames, bytes, .. }) | PastInfo({ claim: { info: Info, frames, bytes, .. }, .. }) => constant(frames, bytes)
 			Counted({ frames, bytes, .. }) | PastInfo({ claim: { frames, bytes, .. }, .. }) => average(frames, bytes)
 			Walked({ frames, bytes, .. }) | WalkedPastInfo({ walk: { frames, bytes, .. }, .. }) => average(frames, bytes)
 		}
 	}
+
+	## How far a constant bit rate stream's average may differ from its
+	## frames' own rate, in kbps: padding and rounding to the nearest.
+	kbps_rounding : U64
+	kbps_rounding = 1
 
 	## Whether the bit rate varies: an info frame says so by its kind (LAME
 	## names it Info in a constant bit rate stream), a stream without one by
@@ -649,11 +661,19 @@ expect {
 expect {
 	tag = "Info".to_utf8().concat(be32_bytes(1)).concat(be32_bytes(500))
 	b = info_frame(header_128, 32, tag).concat(frames_128(3))
-	s = Mpeg.stream(b.len(), b, Start)
-	s.map_ok(|x| x.length) == Ok(Counted({ info: Info, frames: 500, bytes: b.len(), gap: Missing }))
+	s = Mpeg.stream(208_917, b, Start)
+	s.map_ok(|x| x.length) == Ok(Counted({ info: Info, frames: 500, bytes: 208_917, gap: Missing }))
 		and s.map_ok(Mpeg.vbr) == Ok(False)
 		and s.map_ok(Mpeg.kbps) == Ok(128)
 		and s.map_ok(|x| Mpeg.duration(x).map_ok(Model.Duration.millis)) == Ok(Ok(13061))
+}
+
+# An Info frame in a frame of a higher bit rate than the stream's, as ffmpeg
+# writes for low bit rates, gives the average over what it counts.
+expect {
+	tag = "Info".to_utf8().concat(be32_bytes(3)).concat(be32_bytes(1000)).concat(be32_bytes(208_500))
+	b = info_frame(header_128, 32, tag).concat(frames_128(3))
+	Mpeg.stream(208_500, b, Start).map_ok(Mpeg.kbps) == Ok(64)
 }
 
 # A VBRI tag sits 32 bytes past the header, in any layer or version.
