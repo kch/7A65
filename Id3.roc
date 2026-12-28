@@ -254,12 +254,34 @@ Id3 :: [].{
 		if id == "TXXX" or !(id.starts_with("T") or ["GRP1", "MVNM", "MVIN"].contains(id)) return Err(NotText)
 		enc = Bytes.byte(d, 0)
 		raw = Id3.terms(d.drop_first(1), if (enc == 1 or enc == 2) 2 else 1)
-		rest_enc = match raw.first() {
-			Ok(first) if enc == 1 and first.starts_with([0xFE, 0xFF]) => 2
-			_ => enc
-		}
-		Ok(Text(raw.map_with_index(|v, i| Id3.decode_checked(v, if (i == 0) enc else rest_enc, major))))
+		first = raw.first() ?? []
+		Ok(Text(raw.map_with_index(|v, i| if (i == 0) Id3.decode_checked(v, enc, major) else Id3.decode_later(first, v, enc, major))))
 	}
+
+	## A value after a frame's first, checked and repaired like the first,
+	## except that in UTF-16 with a byte order mark a value without its own
+	## mark takes the first value's byte order. The standard allows that, so
+	## it is no repair.
+	decode_later : List(U8), List(U8), U8, U8 -> Model.TextValue
+	decode_later = |first, v, enc, major| match Id3.later_encoding(first, v, enc) {
+		1 if !Id3.has_bom(v) => Id3.undo_double_utf8(Model.plain(Id3.decode(v, 1)), v)
+		later => Id3.decode_checked(v, later, major)
+	}
+
+	## The encoding a value after a frame's first is read in. In UTF-16 with a
+	## byte order mark (1), a value with its own mark is read by it, and one
+	## without takes the first value's byte order: big-endian (2) after a
+	## big-endian mark, else little-endian, which is how 1 reads a value with
+	## no mark.
+	later_encoding : List(U8), List(U8), U8 -> U8
+	later_encoding = |first, v, enc| match enc {
+		1 if !Id3.has_bom(v) and first.starts_with([0xFE, 0xFF]) => 2
+		_ => enc
+	}
+
+	## True when UTF-16 text starts with a byte order mark.
+	has_bom : List(U8) -> Bool
+	has_bom = |b| b.starts_with([0xFF, 0xFE]) or b.starts_with([0xFE, 0xFF])
 
 	## Text in its declared encoding, checked, and repaired when the bytes
 	## show the declaration was wrong: Latin-1 that is really UTF-8 or
@@ -280,14 +302,20 @@ Id3 :: [].{
 					Err(_) if b.any(|x| x >= 0x80 and x <= 0x9F) => repaired(Bytes.windows1252(b), Windows1252AsLatin1)
 					Err(_) => Model.plain(declared)
 				}
-			1 if b.len() >= 2 and !b.starts_with([0xFF, 0xFE]) and !b.starts_with([0xFE, 0xFF]) => repaired(declared, Utf16WithoutBom)
+			1 if b.len() >= 2 and !Id3.has_bom(b) => repaired(declared, Utf16WithoutBom)
 			3 if major < 4 => repaired(declared, Utf8InId3v23)
 			_ => Model.plain(declared)
 		}
-		match Bytes.undo_double_utf8(first.text) {
-			Ok(fixed) => { text: fixed, repair: Known({ stored: first.text, bytes: b, how: DoubleEncodedUtf8 }) }
-			Err(_) => first
-		}
+		Id3.undo_double_utf8(first, b)
+	}
+
+	## A value read from the bytes `b`, with UTF-8 encoded twice undone. The
+	## repair keeps the value's text as its stored text, since the double
+	## encoding is undone from it.
+	undo_double_utf8 : Model.TextValue, List(U8) -> Model.TextValue
+	undo_double_utf8 = |value, b| match Bytes.undo_double_utf8(value.text) {
+		Ok(fixed) => { text: fixed, repair: Known({ stored: value.text, bytes: b, how: DoubleEncodedUtf8 }) }
+		Err(_) => value
 	}
 
 	## True for frames a tag should hold once: text frames other than TXXX.
@@ -757,11 +785,8 @@ Id3 :: [].{
 	## mark out; they take the first value's byte order.
 	text_values = |d, enc| {
 		values = Id3.terms(d, if (enc == 1 or enc == 2) 2 else 1)
-		rest_enc = match values.first() {
-			Ok(first) if enc == 1 and first.starts_with([0xFE, 0xFF]) => 2
-			_ => enc
-		}
-		values.map_with_index(|v, i| Id3.decode(v, if (i == 0) enc else rest_enc))
+		first = values.first() ?? []
+		values.map_with_index(|v, i| Id3.decode(v, if (i == 0) enc else Id3.later_encoding(first, v, enc)))
 	}
 
 	## The strings in `d` between terminators `width` NULs wide, UTF-16 ones
@@ -1185,3 +1210,20 @@ expect {
 	t.clean.comment == Fixed({ value: "Caf\u(e9)", raw: "Caf\u(c3)\u(a9)", how: Utf8AsLatin1 })
 		and (t.frames.first() ?? { id: "", size: 0, flags: [], warnings: [], encoding: Missing, body: Encrypted }).encoding == Known(Latin1)
 }
+
+# In UTF-16 with a byte order mark, values after the first that leave the
+# mark out take the first value's byte order and need no repair, after a
+# little-endian or a big-endian mark alike; a later value with its own mark
+# is read by it. Only a first value without a mark is repaired.
+expect {
+	frame = |body| "TPE1".to_utf8().concat([0, 0, 0, body.len().to_u8_wrap(), 0, 0]).concat(body)
+	values = |body| match Id3.read([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, (body.len() + 10).to_u8_wrap()].concat(frame(body))).frames.first() {
+		Ok(f) => f.body
+		Err(_) => Encrypted
+	}
+	values([1, 0xFF, 0xFE, 0x41, 0, 0, 0, 0x42, 0]) == Text([Model.plain("A"), Model.plain("B")])
+		and values([1, 0xFE, 0xFF, 0, 0x41, 0, 0, 0, 0x42]) == Text([Model.plain("A"), Model.plain("B")])
+		and values([1, 0xFE, 0xFF, 0, 0x41, 0, 0, 0xFF, 0xFE, 0x42, 0]) == Text([Model.plain("A"), Model.plain("B")])
+		and values([1, 0x41, 0, 0, 0, 0x42, 0]) == Text([{ text: "A", repair: Known({ stored: "A", bytes: [0x41, 0], how: Utf16WithoutBom }) }, Model.plain("B")])
+}
+expect Id3.text_values([0xFE, 0xFF, 0, 0x41, 0, 0, 0xFF, 0xFE, 0x42, 0], 1) == ["A", "B"]
