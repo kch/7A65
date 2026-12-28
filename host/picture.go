@@ -85,21 +85,44 @@ func fitted(img image.Image, w, h int) *image.NRGBA {
 	return out
 }
 
-// kittyTerminal tells whether the terminal's environment vouches for kitty
-// graphics. Rex panes are Ghostty, which draws them. tmux and screen drop the
-// protocol unless set up to pass it through, so they get half blocks.
-func kittyTerminal(env func(string) string) bool {
+// coverMode is how a terminal shows pictures, if at all.
+type coverMode int
+
+const (
+	coverNone   coverMode = iota // nothing reliable: --cover is skipped
+	coverBlocks                  // half blocks in 24-bit color
+	coverKitty                   // kitty graphics
+	coverITerm                   // iTerm's inline images
+)
+
+// coverModeFor is the picture support the terminal's environment vouches for.
+// Apple's Terminal has neither image protocol nor 24-bit color. tmux and
+// screen drop image escapes unless set up to pass them, so they get half
+// blocks, and only when 24-bit color is declared. Rex panes are Ghostty,
+// which draws kitty graphics.
+func coverModeFor(env func(string) string) coverMode {
+	truecolor := env("COLORTERM") == "truecolor" || env("COLORTERM") == "24bit"
 	switch {
+	case env("TERM_PROGRAM") == "Apple_Terminal":
+		return coverNone
 	case env("TMUX") != "" || env("STY") != "" || strings.HasPrefix(env("TERM"), "screen") || strings.HasPrefix(env("TERM"), "tmux"):
-		return false
+		if truecolor {
+			return coverBlocks
+		}
+		return coverNone
+	case env("TERM_PROGRAM") == "iTerm.app" || env("LC_TERMINAL") == "iTerm2":
+		return coverITerm
 	case env("KITTY_WINDOW_ID") != "" || env("TERM") == "xterm-kitty" || env("TERM") == "xterm-ghostty":
-		return true
+		return coverKitty
 	}
 	switch env("TERM_PROGRAM") {
 	case "rex", "ghostty", "WezTerm":
-		return true
+		return coverKitty
 	}
-	return false
+	if truecolor {
+		return coverBlocks
+	}
+	return coverNone
 }
 
 // kittyCover draws a cover filling box from the cursor, which stays where it
@@ -127,6 +150,17 @@ func kittyCover(img image.Image, box coverBox) (string, error) {
 		}
 	}
 	return b.String(), nil
+}
+
+// itermCover draws a cover filling box from the cursor with iTerm's inline
+// image protocol, leaving the cursor where it was.
+func itermCover(img image.Image, box coverBox) (string, error) {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, fitted(img, box.w, box.h)); err != nil {
+		return "", fmt.Errorf("encoding cover as PNG: %w", err)
+	}
+	return fmt.Sprintf("\x1b]1337;File=inline=1;size=%d;width=%d;height=%d;preserveAspectRatio=1;doNotMoveCursor=1:%s\a",
+		buf.Len(), box.cols, box.rows, base64.StdEncoding.EncodeToString(buf.Bytes())), nil
 }
 
 // blockCover is img as box.rows lines of box.cols half blocks: each cell

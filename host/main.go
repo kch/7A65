@@ -125,7 +125,13 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, terminal 
 	status := 0
 	enc := json.NewEncoder(stdout)
 	enc.SetEscapeHTML(false)
-	withCover := terminal && text && brief && cover
+	mode := coverNone
+	if cover && brief && text && terminal {
+		if mode = coverModeFor(os.Getenv); mode == coverNone {
+			fmt.Fprintln(stderr, "tags: this terminal can't show pictures; --cover ignored")
+		}
+	}
+	withCover := mode != coverNone
 	if check {
 		for _, r := range readAll(files, jobs, false, deep) {
 			status = worse(status, r.exit)
@@ -143,7 +149,7 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, terminal 
 				fmt.Fprintln(stdout)
 			}
 			if brief {
-				renderBrief(stdout, r, true, cover, kittyTerminal(os.Getenv), terminal)
+				renderBrief(stdout, r, true, mode, terminal)
 			} else {
 				render(stdout, r, true)
 			}

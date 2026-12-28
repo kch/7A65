@@ -444,7 +444,7 @@ func TestInvalidDateShown(t *testing.T) {
 	}
 	var full, brief strings.Builder
 	render(&full, r, false)
-	renderBrief(&brief, r, false, false, false, false)
+	renderBrief(&brief, r, false, coverNone, false)
 	for name, out := range map[string]string{"full": full.String(), "brief": brief.String()} {
 		if !strings.Contains(out, "2006 / 2016 (not a date)") {
 			t.Errorf("%s view:\n%s", name, out)
@@ -563,5 +563,48 @@ func TestCheck(t *testing.T) {
 	out.Reset()
 	if code := run([]string{"--check", filepath.Join(t.TempDir(), "gone.mp3")}, &out, &errs, false); code != exitNoInput || out.Len() == 0 {
 		t.Errorf("missing file: exit %d, output %q", code, out.String())
+	}
+}
+
+// Pictures go only where the terminal can show them.
+func TestCoverModeFor(t *testing.T) {
+	env := func(kv ...string) func(string) string {
+		m := map[string]string{}
+		for i := 0; i+1 < len(kv); i += 2 {
+			m[kv[i]] = kv[i+1]
+		}
+		return func(k string) string { return m[k] }
+	}
+	cases := []struct {
+		env  func(string) string
+		want coverMode
+	}{
+		{env("TERM_PROGRAM", "Apple_Terminal", "COLORTERM", "truecolor"), coverNone},
+		{env("TERM_PROGRAM", "iTerm.app"), coverITerm},
+		{env("TERM_PROGRAM", "rex"), coverKitty},
+		{env("TERM", "xterm-kitty"), coverKitty},
+		{env("TMUX", "/tmp/tmux", "TERM_PROGRAM", "rex"), coverNone},
+		{env("TMUX", "/tmp/tmux", "COLORTERM", "truecolor"), coverBlocks},
+		{env("COLORTERM", "24bit"), coverBlocks},
+		{env("TERM", "xterm-256color"), coverNone},
+	}
+	for i, c := range cases {
+		if got := coverModeFor(c.env); got != c.want {
+			t.Errorf("case %d: %d, want %d", i, got, c.want)
+		}
+	}
+}
+
+// --cover on a terminal that can't show pictures prints the fields without
+// one and says so on stderr.
+func TestCoverSkippedWhereUnsupported(t *testing.T) {
+	t.Setenv("TERM_PROGRAM", "Apple_Terminal")
+	path := writeFile(t, "a.mp3", v23Tag(frame23("TIT2", text("Art"))), []byte{0xFF, 0xFB, 0x90, 0})
+	var out, errs bytes.Buffer
+	if code := run([]string{"--brief", "--cover", path}, &out, &errs, true); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if !strings.Contains(errs.String(), "can't show pictures") || strings.Contains(out.String(), "\x1b_G") || strings.Contains(out.String(), "▀") {
+		t.Errorf("stderr %q, stdout %q", errs.String(), out.String())
 	}
 }

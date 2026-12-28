@@ -225,7 +225,7 @@ func bytesText(n uint64) string {
 // renderBrief writes what iTunes would show for a file: the fields of its
 // main tag (see mainTag), then one line naming every tag present. With cover set, the cover art takes a fixed
 // coverCols by coverRows cells to the left, as kitty graphics or half blocks.
-func renderBrief(w io.Writer, r FileResult, color, cover, kitty, terminal bool) {
+func renderBrief(w io.Writer, r FileResult, color bool, mode coverMode, terminal bool) {
 	p := newPalette(color)
 	var lines []line
 	add := func(text string, hang int) { lines = append(lines, line{text, hang}) }
@@ -295,7 +295,7 @@ func renderBrief(w io.Writer, r FileResult, color, cover, kitty, terminal bool) 
 	header := fmt.Sprintf("%s%s%s%s %s%s", p.dim, dir, p.reset+p.dim+p.cyan, base, p.reset+p.dim+bytesText(uint64(r.Size)), p.reset)
 	// Wrapping and covers fit a terminal; written anywhere else, lines stay
 	// whole and no picture escapes go out.
-	cover = cover && terminal
+	cover := mode != coverNone && terminal
 	// The path is long, so it gets the full width on a line of its own,
 	// above the cover.
 	full, width := 0, 0
@@ -329,11 +329,16 @@ func renderBrief(w io.Writer, r FileResult, color, cover, kitty, terminal bool) 
 		left[i] = pad
 	}
 	if img, err := decodeCover(r.Cover); err == nil {
-		if kitty {
+		switch mode {
+		case coverKitty:
 			if esc, err := kittyCover(img, box); err == nil {
 				left[0] = esc + pad
 			}
-		} else {
+		case coverITerm:
+			if esc, err := itermCover(img, box); err == nil {
+				left[0] = esc + pad
+			}
+		case coverBlocks:
 			copy(left, blockCover(img, box))
 		}
 	}
