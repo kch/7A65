@@ -72,17 +72,6 @@ type Raw struct {
 	Raw   string `json:"raw"`
 }
 
-// invalid is the raw text of the named field when the tag held an unusable
-// value there, else "".
-func (c Clean) invalid(name string) string {
-	for _, r := range c.Invalid {
-		if r.Field == name {
-			return r.Raw
-		}
-	}
-	return ""
-}
-
 // Frame is one frame of an ID3v2 tag, one field of an ID3v1 tag, or one
 // comment or metadata block of a FLAC file. Which fields are set depends on
 // Type.

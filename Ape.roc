@@ -234,8 +234,8 @@ expect {
 		and t.frames.len() == 8
 		and c.title == Known("Sample Title")
 		and c.artist == Known("One; Two")
-		and c.track.number == Known(3)
-		and c.track.total == Known(12)
+		and Model.number_of(c.track) == Known(3)
+		and Model.total_of(c.track) == Known(12)
 		and Model.date_text(c) == Known("1999")
 		and c.genres == ["Ambient"]
 		and c.pictures == 1

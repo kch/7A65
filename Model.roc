@@ -215,8 +215,8 @@ Model :: [].{
 		artist : Opt(Str),
 		album : Opt(Str),
 		album_artist : Opt(Str),
-		track : Position,
-		disc : Position,
+		track : Field(Position),
+		disc : Field(Position),
 		date : Field(Date),
 		genres : List(Str),
 		comment : Opt(Str),
@@ -245,17 +245,58 @@ Model :: [].{
 	text : Str -> Opt(Str)
 	text = |s| if (s.trim() == "") Missing else Known(s.trim())
 
-	## "3/12" as number 3 of 12. Either half may be missing.
-	position : Opt(Str) -> Position
+	## A track or disc position from text: "3", "3/12" or "/12". Each half
+	## is digits or empty, and 0 counts as unset. Anything else, such as a
+	## vinyl side "A1" or "3/x", is Invalid with the text.
+	position : Opt(Str) -> Field(Position)
 	position = |t| match t {
-		Missing => { number: Missing, total: Missing }
-		Known(s) => {
+		Missing => Missing
+		Known(raw) if raw.trim() == "" => Missing
+		Known(raw) => {
+			s = raw.trim()
 			(a, b) = match s.split_first("/") {
-				Ok({ before, after }) => (before, after)
+				Ok({ before, after }) => (before.trim(), after.trim())
 				Err(_) => (s, "")
 			}
-			{ number: Model.number(a), total: Model.number(b) }
+			match (Model.part(a), Model.part(b)) {
+				(Ok(n), Ok(total)) => Model.position_of(n, total)
+				_ => Invalid(s)
+			}
 		}
+	}
+
+	## One half of a position: empty or 0 is unset, digits are a number,
+	## anything else is an error.
+	part : Str -> Try(Opt(U64), [NotDigits])
+	part = |s| {
+		if s == "" return Ok(Missing)
+		if !s.to_utf8().all(|x| x >= '0' and x <= '9') return Err(NotDigits)
+		match U64.from_str(s) {
+			Ok(0) => Ok(Missing)
+			Ok(n) => Ok(Known(n))
+			Err(_) => Err(NotDigits)
+		}
+	}
+
+	## A position field from its two halves: Missing when both are unset.
+	position_of : Opt(U64), Opt(U64) -> Field(Position)
+	position_of = |n, total| match (n, total) {
+		(Missing, Missing) => Missing
+		_ => Known({ number: n, total })
+	}
+
+	## A position field's number, when it has a usable one.
+	number_of : Field(Position) -> Opt(U64)
+	number_of = |f| match Model.usable(f) {
+		Known(p) => p.number
+		Missing => Missing
+	}
+
+	## A position field's total, when it has a usable one.
+	total_of : Field(Position) -> Opt(U64)
+	total_of = |f| match Model.usable(f) {
+		Known(p) => p.total
+		Missing => Missing
 	}
 
 	## The year of a clean record's date.
@@ -306,8 +347,8 @@ Model :: [].{
 		artist: Missing,
 		album: Missing,
 		album_artist: Missing,
-		track: { number: Missing, total: Missing },
-		disc: { number: Missing, total: Missing },
+		track: Missing,
+		disc: Missing,
 		date: Missing,
 		genres: [],
 		comment: Missing,
@@ -322,8 +363,11 @@ Model :: [].{
 	}
 }
 
-expect Model.position(Known("3/12")) == { number: Known(3), total: Known(12) }
-expect Model.position(Known("/12")) == { number: Missing, total: Known(12) }
+expect Model.position(Known("3/12")) == Known({ number: Known(3), total: Known(12) })
+expect Model.position(Known("/12")) == Known({ number: Missing, total: Known(12) })
+expect Model.position(Known("0/0")) == Missing
+expect Model.position(Known("A1")) == Invalid("A1")
+expect Model.position(Known("3/x")) == Invalid("3/x")
 expect Model.Date.parse("2004").map_ok(Model.Date.year) == Ok(2004)
 expect Model.Date.parse("20041").is_err()
 expect Model.Date.parse("2004-02-30").is_err()

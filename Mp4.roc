@@ -453,34 +453,18 @@ Mp4 :: [].{
 
 	## trkn or disk as number and total, from a binary pair or from text such
 	## as "3/12". Zero means not set.
-	position : List(Item), Str -> { number : Model.Opt(U64), total : Model.Opt(U64) }
+	position : List(Item), Str -> Model.Field(Model.Position)
 	position = |items, id| {
-		var $found = { number: Missing, total: Missing }
-		var $done = False
-		for item in items {
-			if !$done and item.id == id {
-				for v in item.values {
-					if !$done {
-						match v {
-							Pair(n, total) => {
-								$found = { number: Mp4.nonzero(n), total: Mp4.nonzero(total) }
-								$done = True
-							}
-							Text(s) => {
-								(a, b) = match s.split_first("/") {
-									Ok({ before, after }) => (before, after)
-									Err(_) => (s, "")
-								}
-								$found = { number: Model.number(a), total: Model.number(b) }
-								$done = True
-							}
-							_ => {}
-						}
-					} else {}
+		for item in items.keep_if(|it| it.id == id) {
+			for v in item.values {
+				match v {
+					Pair(n, total) => return Model.position_of(Mp4.nonzero(n), Mp4.nonzero(total))
+					Text(s) => return Model.position(Known(s))
+					_ => {}
 				}
-			} else {}
+			}
 		}
-		$found
+		Missing
 	}
 
 	nonzero : U64 -> Model.Opt(U64)
@@ -561,10 +545,10 @@ expect {
 		and k.composer == Known("Writer")
 		and Model.date_text(k) == Known("2009-03-30T07:00:00")
 		and Model.clean_year(k) == Known(2009)
-		and k.track.number == Known(3)
-		and k.track.total == Known(12)
-		and k.disc.number == Known(1)
-		and k.disc.total == Known(2)
+		and Model.number_of(k.track) == Known(3)
+		and Model.total_of(k.track) == Known(12)
+		and Model.number_of(k.disc) == Known(1)
+		and Model.total_of(k.disc) == Known(2)
 		and k.bpm == Known("120")
 		and k.compilation == Known(True)
 		and k.genres == ["Rock"]
@@ -623,10 +607,10 @@ expect {
 		and w.get(3) == Ok(["trkn data is 4 bytes, not 8"])
 		and k.title == Known("Padded")
 		and k.bpm == Known("90")
-		and k.track.number == Known(5)
-		and k.track.total == Missing
-		and k.disc.number == Known(2)
-		and k.disc.total == Known(3)
+		and Model.number_of(k.track) == Known(5)
+		and Model.total_of(k.track) == Missing
+		and Model.number_of(k.disc) == Known(2)
+		and Model.total_of(k.disc) == Known(3)
 		and k.genres == []
 }
 

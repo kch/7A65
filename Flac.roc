@@ -264,8 +264,8 @@ Flac :: [].{
 			artist: text(["ARTIST"]),
 			album: text(["ALBUM"]),
 			album_artist: text(["ALBUMARTIST", "ALBUM ARTIST", "ALBUM_ARTIST"]),
-			track: { number: track.number, total: Flac.or_number(Flac.first(comments, ["TRACKTOTAL", "TOTALTRACKS"]), track.total) },
-			disc: { number: disc.number, total: Flac.or_number(Flac.first(comments, ["DISCTOTAL", "TOTALDISCS"]), disc.total) },
+			track: Flac.with_total(track, Flac.first(comments, ["TRACKTOTAL", "TOTALTRACKS"])),
+			disc: Flac.with_total(disc, Flac.first(comments, ["DISCTOTAL", "TOTALDISCS"])),
 			date,
 			genres: Flac.values(comments, "GENRE"),
 			comment: match Flac.first(comments, ["COMMENT"]) {
@@ -334,9 +334,22 @@ Flac :: [].{
 		Missing => Missing
 	}
 
-	or_number = |text, fallback| match Flac.number(text) {
-		Known(x) => Known(x)
-		Missing => fallback
+	## A position with its total taken from a separate key such as
+	## TRACKTOTAL when that holds one; an invalid position stays invalid.
+	with_total : Model.Field(Model.Position), Model.Opt(Str) -> Model.Field(Model.Position)
+	with_total = |pos, total_text| {
+		total = match total_text {
+			Known(t) => match Model.part(t.trim()) {
+				Ok(n) => n
+				Err(_) => Missing
+			}
+			Missing => Missing
+		}
+		match (pos, total) {
+			(Invalid(raw), _) => Invalid(raw)
+			(_, Missing) => pos
+			(_, Known(_)) => Model.position_of(Model.number_of(pos), total)
+		}
 	}
 
 	# Bytes
@@ -413,10 +426,10 @@ expect {
 		and c.title == Known("Sample Title")
 		and c.artist == Known("One; Two")
 		and c.album_artist == Known("Various")
-		and c.track.number == Known(3)
-		and c.track.total == Known(12)
-		and c.disc.number == Known(1)
-		and c.disc.total == Known(2)
+		and Model.number_of(c.track) == Known(3)
+		and Model.total_of(c.track) == Known(12)
+		and Model.number_of(c.disc) == Known(1)
+		and Model.total_of(c.disc) == Known(2)
 		and Model.date_text(c) == Known("1999-12-24")
 		and c.genres == ["Alpha", "Beta"]
 		and c.comment == Known("first")

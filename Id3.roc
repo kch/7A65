@@ -457,7 +457,7 @@ Id3 :: [].{
 				album: Model.text(album),
 				date: Model.date_from(Model.text(year)),
 				comment: Model.text(comment),
-				track: { number: if (v11) Known(track) else Missing, total: Missing },
+				track: if (v11) Model.position_of(Known(track), Missing) else Missing,
 				genres: if (genre == "") [] else [genre],
 			},
 		}
@@ -927,10 +927,10 @@ Id3 :: [].{
 			.concat(s("artist", c.artist))
 			.concat(s("album", c.album))
 			.concat(s("album_artist", c.album_artist))
-			.concat(n("track", c.track.number))
-			.concat(n("track_total", c.track.total))
-			.concat(n("disc", c.disc.number))
-			.concat(n("disc_total", c.disc.total))
+			.concat(n("track", Model.number_of(c.track)))
+			.concat(n("track_total", Model.total_of(c.track)))
+			.concat(n("disc", Model.number_of(c.disc)))
+			.concat(n("disc_total", Model.total_of(c.disc)))
 			.concat(s("date", Model.date_text(c)))
 			.concat(n("year", Model.clean_year(c)))
 			.concat(if (c.genres.is_empty()) [] else [("genres", JsonOut.strs(c.genres))])
@@ -959,7 +959,7 @@ Id3 :: [].{
 			.concat(s("grouping", c.grouping))
 			.concat(if (c.pictures == 0) [] else [("pictures", JsonOut.num(c.pictures))])
 			.concat(if (c.lyrics) [("lyrics", JsonOut.bool(True))] else [])
-		verdicts = [("date", Id3.judged(c.date))]
+		verdicts = [("date", Id3.judged(c.date)), ("track", Id3.judged(c.track)), ("disc", Id3.judged(c.disc))]
 		fixed = verdicts.keep_oks(|(name, j)| match j { Fix(raw, how) => Ok(JsonOut.obj([("field", JsonOut.str(name)), ("raw", JsonOut.str(raw)), ("how", JsonOut.str(how))])), _ => Err(None) })
 		invalid = verdicts.keep_oks(|(name, j)| match j { Bad(raw) => Ok(JsonOut.obj([("field", JsonOut.str(name)), ("raw", JsonOut.str(raw))])), _ => Err(None) })
 		JsonOut.obj(
@@ -1015,8 +1015,8 @@ expect {
 		and t.frames.len() == 10
 		and c.title == Known("Sample Title")
 		and c.artist == Known("T\u(e9)")
-		and c.track.number == Known(3)
-		and c.track.total == Known(12)
+		and Model.number_of(c.track) == Known(3)
+		and Model.total_of(c.track) == Known(12)
 		and c.genres == ["Rock"]
 		and c.comment == Known("a note")
 		and Model.date_text(c) == Known("1999-12-24")
@@ -1080,7 +1080,7 @@ expect {
 	t = Id3.read(tag)
 	t.kind == Id3v1({ track: True })
 		and t.clean.title == Known("Short Title")
-		and t.clean.track.number == Known(7)
+		and Model.number_of(t.clean.track) == Known(7)
 		and Model.clean_year(t.clean) == Known(1987)
 		and t.clean.genres == ["Rock"]
 }
