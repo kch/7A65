@@ -403,16 +403,25 @@ expect {
 		and json.contains("\"frames\":50,\"duration_ms\":1306,\"how\":\"counted\"}]}")
 }
 
-# Audio past what its info frame counts: walked when sent whole, estimated
-# from its start, and either way what the info frame counts, the length
-# that gives, and the bytes past it.
-expect {
+## An Info frame counting 10 frames of 417 bytes, then 300 frames: audio
+## well past the count.
+past_count : List(U8)
+past_count = {
 	info = [0xFF, 0xFB, 0x90, 0x40].concat(List.repeat(0, 32)).concat("Info".to_utf8()).concat(be32_bytes(3)).concat(be32_bytes(10)).concat(be32_bytes(4170))
-	audio = info.concat(List.repeat(0, 417 - info.len())).concat(frames_128(300))
-	counts = "\"info_frame\":{\"frames\":10,\"bytes\":4170,\"duration_ms\":261,\"bytes_past\":121347}}"
-	Audio.parse(whole(audio)).ends_with("\"bitrate\":128,\"vbr\":false,\"frames\":300,\"duration_ms\":7837,\"how\":\"counted\",${counts}")
-		and Audio.parse(part(audio.len(), audio.take_first(4096))).ends_with("\"bitrate\":128,\"vbr\":false,\"duration_ms\":7863,\"how\":\"estimate\",${counts}")
+	info.concat(List.repeat(0, 417 - info.len())).concat(frames_128(300))
 }
+
+## What the info frame counts, the length that gives, and the bytes past
+## it, in the JSON.
+past_counts : Str
+past_counts = "\"info_frame\":{\"frames\":10,\"bytes\":4170,\"duration_ms\":261,\"bytes_past\":121347}}"
+
+# Audio past what its info frame counts, sent whole, is walked, and keeps
+# what the info frame counts.
+expect Audio.parse(whole(past_count)).ends_with("\"bitrate\":128,\"vbr\":false,\"frames\":300,\"duration_ms\":7837,\"how\":\"counted\",${past_counts}")
+
+# Sent as its start, it is estimated, and keeps the same.
+expect Audio.parse(part(past_count.len(), past_count.take_first(4096))).ends_with("\"bitrate\":128,\"vbr\":false,\"duration_ms\":7863,\"how\":\"estimate\",${past_counts}")
 
 ## The start of a WAV file whose "fmt " chunk, after a "JUNK" chunk of 3
 ## bytes and its pad byte, gives the format tag `format`, then its "data"
