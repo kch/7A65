@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 )
@@ -219,5 +220,84 @@ func TestScanBetween(t *testing.T) {
 	}
 	if !bytes.Equal(l.Head, audio[:HeadLen]) {
 		t.Errorf("head is %d bytes, not the span's first %d", len(l.Head), HeadLen)
+	}
+}
+
+// sparseFile is a file of size bytes, zero but for the parts placed in it
+// by offset, so a test can describe a large file without holding it.
+type sparseFile struct {
+	size  int64
+	parts map[int64][]byte
+}
+
+func (f sparseFile) ReadAt(b []byte, off int64) (int, error) {
+	if off >= f.size {
+		return 0, io.EOF
+	}
+	n := int(min(int64(len(b)), f.size-off))
+	clear(b[:n])
+	for at, p := range f.parts {
+		if at < off+int64(n) && at+int64(len(p)) > off {
+			lo := max(at, off)
+			copy(b[lo-off:n], p[lo-at:])
+		}
+	}
+	if n < len(b) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+// apeHeader is an APEv2 header or footer whose size covers n bytes.
+func apeHeader(n int, header bool) []byte {
+	b := make([]byte, apeBlock)
+	copy(b, "APETAGEX")
+	binary.LittleEndian.PutUint32(b[8:], 2000)
+	binary.LittleEndian.PutUint32(b[apeSizeAt:], uint32(n))
+	flags := uint32(apeHasHeader)
+	if header {
+		flags |= apeIsHeader
+	}
+	binary.LittleEndian.PutUint32(b[apeFlagsAt:], flags)
+	return b
+}
+
+// Metadata over the 64 MB read is cut, but the span between the tags
+// starts or ends where the metadata really does.
+func TestCappedRegionsBoundTheAudio(t *testing.T) {
+	const big = maxMetadata + 1<<20
+	const audio = 1000
+	// FLAC: STREAMINFO, then padding blocks of up to 16 MB, the last one
+	// marked.
+	flac := sparseFile{parts: map[int64][]byte{0: append([]byte("fLaC"), 0, 0, 0, 34)}}
+	pos := int64(4 + 4 + 34)
+	for left := int64(big); left > 0; {
+		n := min(left, 1<<24-1)
+		h := []byte{1, byte(n >> 16), byte(n >> 8), byte(n)}
+		if left == n {
+			h[0] |= flacLastBlock
+		}
+		flac.parts[pos] = h
+		pos += 4 + n
+		left -= n
+	}
+	flac.size = pos + audio
+	startAPE := sparseFile{size: big + audio, parts: map[int64][]byte{0: apeHeader(big-apeBlock, true)}}
+	endAPE := sparseFile{size: audio + big, parts: map[int64][]byte{audio + big - apeBlock: apeHeader(big, false)}}
+	for name, c := range map[string]struct {
+		file sparseFile
+		want Span
+	}{
+		"flac":      {flac, Span{pos, pos + audio}},
+		"start ape": {startAPE, Span{big, big + audio}},
+		"end ape":   {endAPE, Span{0, audio}},
+	} {
+		l, err := Scan(c.file, c.file.size, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if l.Between != c.want {
+			t.Errorf("%s: between %+v, want %+v", name, l.Between, c.want)
+		}
 	}
 }

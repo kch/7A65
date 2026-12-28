@@ -134,8 +134,9 @@ const (
 	largeBoxHeader = 16
 )
 
-// maxBlocks and maxMetadata bound the walk over FLAC metadata blocks, so a
-// damaged file cannot loop for long or pull its audio into memory.
+// maxBlocks bounds the walk over FLAC metadata blocks, so a damaged file
+// cannot loop for long, and maxMetadata what is read of APE and FLAC
+// metadata, so it cannot pull the audio into memory.
 const (
 	maxBlocks   = 4096
 	maxMetadata = 64 << 20
@@ -165,9 +166,10 @@ func (s Span) Len() int64 { return s.End - s.Start }
 
 // Layout is what Scan finds in a file: its tag regions, notes on odd
 // layouts, the span between the tags found at its start (ID3v2, APE, FLAC
-// metadata) and those found at its end, and the first HeadLen bytes of
-// that span. In an MP3 or FLAC file the span is the audio; in an MP4 file
-// it holds the boxes.
+// metadata) and those found at its end, and the HeadLen bytes from the
+// start of that span, which run past its end when it is shorter, into the
+// tags at the end. In an MP3 or FLAC file the span is the audio; in an MP4
+// file it holds the boxes.
 type Layout struct {
 	Regions []Region
 	Notes   []string
@@ -250,15 +252,17 @@ func Scan(f io.ReaderAt, size int64, skipPictures bool) (Layout, error) {
 				notes = append(notes, fmt.Sprintf("APE tag at %d runs past the end of the file", off))
 				n = size - off
 			}
+			read := n
 			if n > maxMetadata {
 				notes = append(notes, fmt.Sprintf("APE tag at %d is over %d MB, cut there", off, maxMetadata>>20))
-				n = maxMetadata
+				read = maxMetadata
 			}
-			b, err := at(off, n)
+			b, err := at(off, read)
 			if err != nil {
 				return Layout{}, err
 			}
 			regions = append(regions, Region{off, b, APE})
+			// The audio starts where the tag ends, past what was read of it.
 			off += n
 		}
 	}
@@ -275,11 +279,13 @@ func Scan(f io.ReaderAt, size int64, skipPictures bool) (Layout, error) {
 			if note != "" {
 				notes = append(notes, note)
 			}
-			b, err := at(off, n)
+			b, err := at(off, min(n, maxMetadata))
 			if err != nil {
 				return Layout{}, err
 			}
 			regions = append(regions, Region{off, b, FLAC})
+			// The audio starts where the metadata ends, past what was read
+			// of it.
 			off += n
 		}
 	}
@@ -386,7 +392,8 @@ func Scan(f io.ReaderAt, size int64, skipPictures bool) (Layout, error) {
 		}
 		if n > maxMetadata {
 			notes = append(notes, fmt.Sprintf("APE tag ending at %d is over %d MB, not read", end, maxMetadata>>20))
-			end -= apeBlock
+			// The audio ends where the tag starts, though it isn't read.
+			end = start
 			return true, nil
 		}
 		if flags&apeHasHeader != 0 {
@@ -521,13 +528,13 @@ func flacLength(at func(off, n int64) ([]byte, error), off, size int64) (n int64
 		}
 		length := int64(h[1])<<16 | int64(h[2])<<8 | int64(h[3])
 		if pos+length > size {
-			return min(size-off, maxMetadata), fmt.Sprintf("FLAC metadata at %d runs past the end of the file", off), nil
+			return size - off, fmt.Sprintf("FLAC metadata at %d runs past the end of the file", off), nil
 		}
 		pos += length
-		if pos-off > maxMetadata {
-			return maxMetadata, fmt.Sprintf("FLAC metadata at %d is over %d MB, cut there", off, maxMetadata>>20), nil
-		}
 		if h[0]&flacLastBlock != 0 {
+			if pos-off > maxMetadata {
+				return pos - off, fmt.Sprintf("FLAC metadata at %d is over %d MB, cut there", off, maxMetadata>>20), nil
+			}
 			return pos - off, "", nil
 		}
 	}
