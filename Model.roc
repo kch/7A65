@@ -393,7 +393,11 @@ Model :: [].{
 	tempo_text = |n| {
 		whole = (n // 100).to_str()
 		frac = n % 100
-		if (frac == 0) whole else if (frac % 10 == 0) "${whole}.${(frac // 10).to_str()}" else "${whole}.${if (frac < 10) "0" else ""}${frac.to_str()}"
+		match frac {
+			0 => whole
+			_ if frac % 10 == 0 => "${whole}.${(frac // 10).to_str()}"
+			_ => "${whole}.${if (frac < 10) "0" else ""}${frac.to_str()}"
+		}
 	}
 
 	## An energy level, 1 to 10, as Mixed In Key writes it.
@@ -566,19 +570,13 @@ Model :: [].{
 	## Stars from a POPM rating, on the scale Windows Media Player writes:
 	## 1, 64, 128, 196 and 255 for one to five stars.
 	popm_stars : U8 -> U8
-	popm_stars = |r| {
-		if (r == 0)
-			0
-		else if (r < 64)
-			1
-		else if (r < 128)
-			2
-		else if (r < 196)
-			3
-		else if (r < 255)
-			4
-		else
-			5
+	popm_stars = |r| match r {
+		0 => 0
+		_ if r < 64 => 1
+		_ if r < 128 => 2
+		_ if r < 196 => 3
+		_ if r < 255 => 4
+		_ => 5
 	}
 
 	## A frame's picture, when it holds one.
