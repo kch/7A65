@@ -25,6 +25,50 @@ Audio :: [].{
 	whole_byte : U8
 	whole_byte = 1
 
+	## The containers of PCM sound, by the four characters a file starts
+	## with and the four after its size: WAVE in RIFF or RF64, AIFF and
+	## AIFC in an IFF FORM. Their sound is not read, and holds valid MPEG
+	## headers by chance.
+	pcm_forms : List((Str, Str))
+	pcm_forms = [("RIFF", "WAVE"), ("RF64", "WAVE"), ("FORM", "AIFF"), ("FORM", "AIFC")]
+
+	## The WAVE format tags of MPEG audio, layers I and II and layer III: a
+	## WAV file holding it is read as MPEG audio.
+	wave_mpeg : List(U64)
+	wave_mpeg = [0x50, 0x55]
+
+	## Where a WAV file's first chunk starts, past "RIFF", its size and
+	## "WAVE", and the length of a chunk's header, its four characters and
+	## its size.
+	first_chunk : U64
+	first_chunk = 12
+
+	chunk_header : U64
+	chunk_header = 8
+
+	## The format tag in the "fmt " chunk of the WAV file `b` starts, its
+	## chunks walked from the first as far as `b` holds them. A chunk's
+	## data is padded to an even length.
+	wave_format : List(U8) -> Try(U64, [NoFormat])
+	wave_format = |b| {
+		var $pos = Audio.first_chunk
+		while $pos + Audio.chunk_header + 2 <= b.len() {
+			if b.sublist({ start: $pos, len: 4 }) == "fmt ".to_utf8() return Ok(Bytes.le16(b, $pos + Audio.chunk_header))
+			size = Bytes.le32(b, $pos + 4)
+			$pos = $pos + Audio.chunk_header + size + size % 2
+		}
+		Err(NoFormat)
+	}
+
+	## Whether `b` starts a WAV file of sound that isn't MPEG, or an AIFF
+	## file.
+	is_pcm : List(U8) -> Bool
+	is_pcm = |b| {
+		kind = b.take_first(4)
+		contained = Audio.pcm_forms.any(|(k, form)| kind == k.to_utf8() and b.sublist({ start: 8, len: 4 }) == form.to_utf8())
+		contained and (kind == "FORM".to_utf8() or Audio.wave_format(b).map_ok(|tag| !Audio.wave_mpeg.contains(tag)) ?? True)
+	}
+
 	## The JSON for a file's audio, or "" when nothing in it can be read.
 	parse : List(U8) -> Str
 	parse = |input| match Audio.read(input) {
@@ -53,10 +97,12 @@ Audio :: [].{
 	}
 
 	## A file's audio, by the magic its first part starts with: FLAC
-	## metadata, an MP4 moov box (whose type follows its 4-byte size), or
-	## else MPEG streams, of which those holding a frame count.
+	## metadata, an MP4 moov box (whose type follows its 4-byte size), none
+	## in a WAV or AIFF file, or else MPEG streams, of which those holding a
+	## frame count.
 	read : List(U8) -> Try(Model.Audio, [NoAudio])
 	read = |input| match Audio.parts(input) {
+		[{ bytes, .. }, ..] if Audio.is_pcm(bytes) => Err(NoAudio)
 		[{ audio, bytes, .. }] if bytes.starts_with(Flac.magic) => Flac.audio(bytes, audio).map_ok(|f| FlacStream(f)).map_err(|_| NoAudio)
 		[{ bytes, .. }] if bytes.sublist({ start: 4, len: 4 }) == Mp4.moov_type => Mp4.audio(bytes).map_ok(|t| Mp4Track(t)).map_err(|_| NoAudio)
 		found => match found.keep_oks(|p| Mpeg.stream(p.audio, p.bytes, p.reach)) {
@@ -363,6 +409,29 @@ expect {
 	Audio.parse(whole(audio)).ends_with("\"bitrate\":128,\"vbr\":false,\"frames\":300,\"duration_ms\":7837,\"how\":\"counted\",${counts}")
 		and Audio.parse(part(audio.len(), audio.take_first(4096))).ends_with("\"bitrate\":128,\"vbr\":false,\"duration_ms\":7863,\"how\":\"estimate\",${counts}")
 }
+
+## The start of a WAV file whose "fmt " chunk, after a "JUNK" chunk of 3
+## bytes and its pad byte, gives the format tag `format`, then its "data"
+## chunk's header.
+wave : U64 -> List(U8)
+wave = |format| {
+	le = |n, len| [0, 8, 16, 24].take_first(len).map(|k| U64.shr_zf_wrap(n, k).to_u8_wrap())
+	junk = "JUNK".to_utf8().concat(le(3, 4)).concat([1, 2, 3, 0])
+	fmt = "fmt ".to_utf8().concat(le(16, 4)).concat(le(format, 2)).concat(List.repeat(0, 14))
+	"RIFF".to_utf8().concat(le(0, 4)).concat("WAVE".to_utf8()).concat(junk).concat(fmt).concat("data".to_utf8()).concat(le(0, 4))
+}
+
+# A WAV file of PCM sound gives no audio, though its sound holds MPEG frames.
+expect Audio.parse(part(5000, wave(1).concat(frames_128(10)))) == ""
+
+# An AIFF file gives no audio either.
+expect Audio.parse(whole("FORM".to_utf8().concat([0, 0, 0, 0]).concat("AIFF".to_utf8()).concat(frames_128(10)))) == ""
+
+# A WAV file of MPEG layer III audio is read as MPEG audio.
+expect Audio.parse(part(5000, wave(0x55).concat(frames_128(10)))).contains("\"format\":\"mp3\"")
+
+# Another RIFF form is no WAV file.
+expect Audio.parse(part(5000, "RIFF".to_utf8().concat([0, 0, 0, 0]).concat("AVI ".to_utf8()).concat(frames_128(10)))) != ""
 
 # Bytes holding no frame give no audio.
 expect Audio.parse(part(100, List.repeat(0, 100))) == "" and Audio.parse([]) == ""

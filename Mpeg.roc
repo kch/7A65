@@ -150,9 +150,19 @@ Mpeg :: [].{
 	same_stream : Model.MpegHeader, Model.MpegHeader -> Bool
 	same_stream = |a, b| a.version == b.version and a.layer == b.layer and a.sample_rate == b.sample_rate
 
-	## The first frame in `b`, and where it starts.
+	## The first frame in `b`, and where it starts. A frame after bytes that
+	## are not one starts a run of three: other data, PCM sound above all,
+	## can hold two valid headers a frame apart by chance, and seldom three.
 	first_frame : List(U8), Bool -> Try({ at : U64, header : Model.MpegHeader }, [NoFrame])
-	first_frame = |b, whole| Mpeg.frame_from(b, 0, whole, |_| True)
+	first_frame = |b, whole| {
+		var $from = 0
+		while $from + Mpeg.header_len <= b.len() {
+			{ at, header: h } = Mpeg.frame_from(b, $from, whole, |_| True)?
+			if at == 0 or Mpeg.starts_frame(b, Mpeg.next_frame(b, at, h, whole), whole, h) return Ok({ at, header: h })
+			$from = at + 1
+		}
+		Err(NoFrame)
+	}
 
 	## The first frame in `b` at or after `from` whose header `fits`, and
 	## where it starts: a valid header followed by another of its stream
@@ -183,6 +193,14 @@ Mpeg :: [].{
 		Err(_) => whole and next <= b.len() and b.len() - next < Mpeg.header_len
 	}
 
+	## Whether a frame of the stream `h` starts at `i`, followed by another
+	## (see `follows`).
+	starts_frame : List(U8), U64, Bool, Model.MpegHeader -> Bool
+	starts_frame = |b, i, whole, h| match Mpeg.header(b, i) {
+		Ok(n) => Mpeg.same_stream(h, n) and Mpeg.follows(b, i + Mpeg.frame_len(n), whole, n)
+		Err(_) => False
+	}
+
 	## Where the frame after the info frame at `at`, whose header is `h`,
 	## starts: where its header says, or within another frame's length past
 	## it, as Fraunhofer's VBRI frames run longer than their headers say.
@@ -192,13 +210,19 @@ Mpeg :: [].{
 		len = Mpeg.frame_len(h)
 		var $i = at + len
 		while $i <= at + 2 * len and $i + Mpeg.header_len <= b.len() {
-			match Mpeg.header(b, $i) {
-				Ok(n) if Mpeg.same_stream(h, n) and Mpeg.follows(b, $i + Mpeg.frame_len(n), whole, n) => return Ok($i)
-				_ => {}
-			}
+			if Mpeg.starts_frame(b, $i, whole, h) return Ok($i)
 			$i = $i + 1
 		}
 		Err(NoFrame)
+	}
+
+	## Where the frame after the one at `at`, whose header is `h`, starts:
+	## after an info frame, the frame `after_info` finds, else where the
+	## header says.
+	next_frame : List(U8), U64, Model.MpegHeader, Bool -> U64
+	next_frame = |b, at, h, whole| match Mpeg.info(b, at, h) {
+		Ok(_) => Mpeg.after_info(b, at, h, whole) ?? (at + Mpeg.frame_len(h))
+		Err(_) => at + Mpeg.frame_len(h)
 	}
 
 	## A stream counted frame by frame, from the frame at `at` to the end of
@@ -395,7 +419,7 @@ Mpeg :: [].{
 		bytes = Bytes.sat_sub(audio, at)
 		# Decoders skip an info frame, which holds no sound, so a walk starts
 		# at the frame after it.
-		sound = Mpeg.after_info(b, at, first, audio <= b.len()) ?? (at + Mpeg.frame_len(first))
+		sound = Mpeg.next_frame(b, at, first, audio <= b.len())
 		# With no info frame counting the frames, all of the audio is walked
 		# when the host sent it, from `start`; else its size gives the length.
 		uncounted = |encoder, start| match reach {
@@ -552,6 +576,17 @@ expect {
 	b = junk.concat(frames_128(3))
 	Mpeg.first_frame(b, False).map_ok(|f| f.at) == Ok(junk.len())
 		and Mpeg.first_frame(junk, False).is_err()
+}
+
+# After bytes that are not a frame, two headers a frame apart are not yet a
+# stream: a third must follow.
+expect {
+	junk = [1, 2, 3]
+	two = junk.concat(frames_128(2)).concat(List.repeat(0, 500))
+	three = junk.concat(frames_128(3)).concat(List.repeat(0, 500))
+	Mpeg.first_frame(two, False).is_err()
+		and Mpeg.first_frame(frames_128(2).concat(List.repeat(0, 500)), False).map_ok(|f| f.at) == Ok(0)
+		and Mpeg.first_frame(three, False).map_ok(|f| f.at) == Ok(3)
 }
 
 # Constant bit rate frames with no info frame: the length comes from the size.
