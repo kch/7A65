@@ -41,13 +41,11 @@ Mp4 :: [].{
 		while $pos + 8 <= to {
 			size32 = Bytes.be32(b, $pos)
 			left = to - $pos
-			(size, header) =
-				if (size32 == 1)
-					(Bytes.be64(b, $pos + 8), 16)
-				else if (size32 == 0)
-					(left, 8)
-				else
-					(size32, 8)
+			(size, header) = match size32 {
+				1 => (Bytes.be64(b, $pos + 8), 16)
+				0 => (left, 8)
+				_ => (size32, 8)
+			}
 			kind = Bytes.latin1(b.sublist({ start: $pos + 4, len: 4 }))
 			if size < header or size > left return { boxes: $out, warnings: ["${place}: box \"${kind}\" at byte ${$pos.to_str()} says ${size.to_str()} bytes, ${left.to_str()} left; rest skipped"] }
 			$out = $out.append({ kind, start: $pos, body: $pos + header, end: $pos + size })
@@ -128,26 +126,22 @@ Mp4 :: [].{
 		id = entry.kind
 		inner = Mp4.boxes(b, entry.body, entry.end, id)
 		datas = Mp4.only(inner.boxes, "data").map(|child| Mp4.data_of(b, id, child))
-		count_warning =
-			if (datas.is_empty())
-				["item holds no data box"]
-			else if (datas.len() > 1 and id != "covr")
-				["item holds ${datas.len().to_str()} data boxes"]
-			else
-				[]
+		count_warning = match datas {
+			[] => ["item holds no data box"]
+			[_, _, ..] if id != "covr" => ["item holds ${datas.len().to_str()} data boxes"]
+			_ => []
+		}
 		# A later mean or name box wins over an earlier one.
 		last_text = |kind| inner.boxes.keep_if(|x| x.kind == kind).last().map_ok(|x| Mp4.full_box_text(b, x)) ?? ""
 		mean = last_text("mean")
 		name = last_text("name")
 		desc = if (id == "----") (if (mean == "") name else "${mean}:${name}") else ""
 		others = inner.boxes.keep_if(|x| x.kind != "data" and x.kind != "mean" and x.kind != "name")
-		contents =
-			if (!others.is_empty())
-				Str.join_with(others.map(|x| "${x.kind} (${(x.end - x.start).to_str()} bytes)"), ", ")
-			else if (inner.boxes.is_empty())
-				Bytes.hex(b.sublist({ start: entry.body, len: entry.end - entry.body }))
-			else
-				""
+		contents = match (others, inner.boxes) {
+			([_, ..], _) => Str.join_with(others.map(|x| "${x.kind} (${(x.end - x.start).to_str()} bytes)"), ", ")
+			(_, []) => Bytes.hex(b.sublist({ start: entry.body, len: entry.end - entry.body }))
+			_ => ""
+		}
 		{
 			id,
 			desc,
@@ -182,14 +176,17 @@ Mp4 :: [].{
 	## values whose meaning the item implies (trkn and disk pairs, numbers).
 	value_of : Str, U64, List(U8) -> { values : List(Value), warnings : List(Str) }
 	value_of = |id, code, d| {
-		if code == 1 return Mp4.utf8_values(d)
-		if code == 2 return { values: [Text(Str.from_utf16_be_lossy(d))], warnings: [] }
-		if id == "covr" or code == 13 or code == 14 or code == 27 return Mp4.image_value(code, d)
 		numeric = code == 21 or code == 22 or (code == 0 and Mp4.numeric_items.contains(id))
-		if numeric and (d.is_empty() or d.len() > 8) return { values: [Bytes(d)], warnings: ["integer of ${d.len().to_str()} bytes"] }
-		if numeric return { values: [Mp4.integer(d, code == 21)], warnings: [] }
-		if code == 0 and (id == "trkn" or id == "disk") return Mp4.pair_value(id, d)
-		{ values: [Bytes(d)], warnings: [] }
+		match code {
+			1 => Mp4.utf8_values(d)
+			2 => { values: [Text(Str.from_utf16_be_lossy(d))], warnings: [] }
+			13 | 14 | 27 => Mp4.image_value(code, d)
+			_ if id == "covr" => Mp4.image_value(code, d)
+			_ if numeric and (d.is_empty() or d.len() > 8) => { values: [Bytes(d)], warnings: ["integer of ${d.len().to_str()} bytes"] }
+			_ if numeric => { values: [Mp4.integer(d, code == 21)], warnings: [] }
+			0 if id == "trkn" or id == "disk" => Mp4.pair_value(id, d)
+			_ => { values: [Bytes(d)], warnings: [] }
+		}
 	}
 
 	## An image, with a warning when neither its type code nor its first
@@ -222,17 +219,12 @@ Mp4 :: [].{
 	}
 
 	image_mime : U64, List(U8) -> Str
-	image_mime = |code, d| {
-		if (code == 13 or d.starts_with([0xFF, 0xD8]))
-			"image/jpeg"
-		else if (code == 14 or d.starts_with([0x89, 0x50, 0x4E, 0x47]))
-			"image/png"
-		else if (code == 27 or d.starts_with([0x42, 0x4D]))
-			"image/bmp"
-		else if (d.starts_with([0x47, 0x49, 0x46]))
-			"image/gif"
-		else
-			""
+	image_mime = |code, d| match (code, d) {
+		(13, _) | (_, [0xFF, 0xD8, ..]) => "image/jpeg"
+		(14, _) | (_, [0x89, 0x50, 0x4E, 0x47, ..]) => "image/png"
+		(27, _) | (_, [0x42, 0x4D, ..]) => "image/bmp"
+		(_, [0x47, 0x49, 0x46, ..]) => "image/gif"
+		_ => ""
 	}
 
 	## A big-endian integer of 1 to 8 bytes, signed or not.
@@ -240,12 +232,10 @@ Mp4 :: [].{
 	integer = |d, signed| {
 		v = d.fold(0, |acc, x| U64.shl_wrap(acc, 8) + x.to_u64())
 		top = Bytes.byte(d, 0) >= 0x80
-		if !signed or !top {
-			Num({ neg: False, mag: v })
-		} else if d.len() == 8 {
-			Num({ neg: True, mag: (18446744073709551615 - v) + 1 })
-		} else {
-			Num({ neg: True, mag: U64.shl_wrap(1, (d.len() * 8).to_u8_wrap()) - v })
+		match (signed and top, d.len()) {
+			(False, _) => Num({ neg: False, mag: v })
+			(_, 8) => Num({ neg: True, mag: (18446744073709551615 - v) + 1 })
+			_ => Num({ neg: True, mag: U64.shl_wrap(1, (d.len() * 8).to_u8_wrap()) - v })
 		}
 	}
 
