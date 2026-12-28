@@ -25,9 +25,6 @@ Model :: [].{
 		DoubleEncodedUtf8,
 		Utf8InId3v23,
 		Utf16WithoutBom,
-		Utf16WrongBom,
-		Utf16OddLength,
-		TrimmedNul,
 		UnitRemoved,
 	]
 
@@ -39,9 +36,6 @@ Model :: [].{
 		DoubleEncodedUtf8 => "double-encoded-utf8"
 		Utf8InId3v23 => "utf8-in-id3v2.3"
 		Utf16WithoutBom => "utf16-without-bom"
-		Utf16WrongBom => "utf16-wrong-bom"
-		Utf16OddLength => "utf16-odd-length"
-		TrimmedNul => "trimmed-nul"
 		UnitRemoved => "unit-removed"
 	}
 

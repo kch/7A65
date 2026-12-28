@@ -356,15 +356,11 @@ expect {
 	t.clean.date == Invalid("2006 / 2016") and Tags.parse([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames)).contains("\"invalid\":[{\"field\":\"date\",\"raw\":\"2006 / 2016\"}]")
 }
 
+# A repaired field's value is in the clean record, and `fixed` names its raw
+# text and the repair.
 expect {
-	date = Model.date_from(Known("2004"))
-	match date {
-		Known(value) => {
-			json = Tags.clean_json({ ..Model.empty_clean, date: Fixed({ value, raw: "2004\u(0)", how: TrimmedNul }) })
-			json == "{\"date\":\"2004\",\"year\":2004,\"fixed\":[{\"field\":\"date\",\"raw\":\"2004\\u0000\",\"how\":\"trimmed-nul\"}]}"
-		}
-		_ => False
-	}
+	json = Tags.clean_json({ ..Model.empty_clean, bpm: Fixed({ value: 12800, raw: "128 BPM\u(0)", how: UnitRemoved }) })
+	json == "{\"bpm\":\"128\",\"fixed\":[{\"field\":\"bpm\",\"raw\":\"128 BPM\\u0000\",\"how\":\"unit-removed\"}]}"
 }
 
 # Double-encoded UTF-8 in FLAC text is undone, in the frame and the clean title.
