@@ -225,7 +225,9 @@ Model :: [].{
 				Err(_) => (core, Missing)
 			}
 			parts = day_part.split_on('-')
-			if parts.any(|p| p.is_empty() or !p.all(Date.is_digit)) return Err(InvalidDate)
+			# No part of a date has more than four digits, which keeps digits_value
+			# within a U64.
+			if parts.any(|p| p.is_empty() or p.len() > 4 or !p.all(Date.is_digit)) return Err(InvalidDate)
 			lens = parts.map(List.len)
 			v = parts.map(Date.digits_value)
 			y = v.get(0) ?? 0
@@ -822,3 +824,7 @@ expect Model.energy_from(Known("6")) == Known(6) and Model.energy_from(Known("11
 expect Model.decimal("0042".to_utf8()) == Ok(42) and Model.decimal("18446744073709551615".to_utf8()) == Ok(U64.highest)
 expect Model.decimal("18446744073709551616".to_utf8()) == Err(NotDecimal) and Model.decimal([]) == Err(NotDecimal) and Model.decimal("+1".to_utf8()) == Err(NotDecimal)
 expect Model.key_from(Known("9999999999999999999999999m")) == Invalid("9999999999999999999999999m")
+
+# A date part too long to be one is invalid, not a crash on the digits.
+expect Model.date_from(Known("2004-9999999999999999999999999")) == Invalid("2004-9999999999999999999999999")
+expect Model.date_from(Known("9999999999999999999999999")) == Invalid("9999999999999999999999999")

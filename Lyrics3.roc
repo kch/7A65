@@ -19,7 +19,7 @@ Lyrics3 :: [].{
 		# Used only when v2 holds (26 bytes or more); sat_sub keeps a shorter region from underflowing.
 		size_field = bytes.sublist({ start: Bytes.sat_sub(n, 15), len: 6 })
 		fields = Lyrics3.read_fields(bytes.sublist({ start: 11, len: Bytes.sat_sub(end, 11) }))
-		size_warning = match (v2, Lyrics3.digits(size_field)) {
+		size_warning = match (v2, Model.decimal(size_field)) {
 			(False, _) => ["no LYRICS200 or LYRICSEND at the end"]
 			(_, Ok(declared)) if declared == end => []
 			_ => ["tag says ${Lyrics3.size_text(size_field)} bytes, region holds ${end.to_str()}"]
@@ -53,7 +53,7 @@ Lyrics3 :: [].{
 		var $pos = 0
 		var $read = []
 		while $pos < n {
-			match Lyrics3.digits(d.sublist({ start: $pos + 3, len: 5 })) {
+			match Model.decimal(d.sublist({ start: $pos + 3, len: 5 })) {
 				Ok(size) if $pos + 8 <= n => {
 					room = n - ($pos + 8)
 					value = Bytes.latin1(d.sublist({ start: $pos + 8, len: U64.min(size, room) }))
@@ -70,17 +70,9 @@ Lyrics3 :: [].{
 	## The frame for one version 2 field.
 	frame_of = |f| { id: f.id, size: f.size, flags: [], warnings: f.notes, encoding: Known(Latin1), body: Text([Model.plain(f.value)]) }
 
-	## A decimal number filling all of `b`.
 	## The tag's size field as written, for warnings.
 	size_text : List(U8) -> Str
 	size_text = |b| Str.from_utf8_lossy(b)
-
-	digits : List(U8) -> Try(U64, [NotDigits])
-	digits = |b|
-		if (!b.is_empty() and b.all(|x| x >= 0x30 and x <= 0x39))
-			Ok(b.fold(0, |acc, x| acc * 10 + (x - 0x30).to_u64()))
-		else
-			Err(NotDigits)
 
 	clean = |fields| {
 		get = |id|
