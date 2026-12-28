@@ -79,6 +79,40 @@ Unless `--cover` is given, ID3v2 picture frames are read sparsely: the first
 kilobyte, with the rest left zero, so sizes and positions don't change.
 Wherever that could misread the layout, `sparseID3` reads the whole tag.
 
+## Setting up Roc
+
+`tags` is pinned to Roc 0.1.0, the release, not a nightly: the next
+version breaks this code (functions can't close over a `var`, `->` stops
+being a pipe). Go is the usual toolchain; any recent Go works.
+
+1. The compiler, from the 0.1.0 release. Pick the tarball for the machine:
+   `macos_apple_silicon`, `macos_x86_64`, `linux_x86_64` or `linux_arm64`.
+
+        v=0.1.0 p=macos_apple_silicon
+        mkdir -p ~/.local/share/roc/$v && cd ~/.local/share/roc/$v
+        gh release download $v -R roc-lang/roc -p "roc-$p-$v.tar.gz"
+        tar xzf roc-$p-$v.tar.gz
+        ln -sf "$PWD/roc-$p-$v/roc" ~/.local/bin/roc
+        roc version          # Roc compiler version 0.1.0
+
+   Downloaded with a browser instead, macOS quarantines the binary; clear it
+   with `xattr -d com.apple.quarantine roc`.
+
+2. Roc's source at the same tag. `build.sh` regenerates the C header with
+   `roc glue`, and the glue spec, `src/glue/src/CGlue.roc`, isn't in the
+   tarball.
+
+        git clone --depth 1 --branch 0.1.0 https://github.com/roc-lang/roc ~/src/roc
+
+   Elsewhere is fine: set `ROC_SRC` to the checkout.
+
+3. Check: `./build.sh` runs to the Go tests without errors.
+
+Mismatched versions show up as parse or type errors in code that builds
+here, or as a glue header that differs from `glue/roc_platform_abi.h` in
+git. `docs/roc-notes.md` has the language notes for 0.1.0, and
+`docs/roc-go-interop.md` how the Go host and Roc fit together.
+
 ## Building
 
     ./build.sh

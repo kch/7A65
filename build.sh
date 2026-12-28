@@ -12,7 +12,9 @@ roc test Ape.roc
 roc test Lyrics3.roc
 roc test Flac.roc
 roc test Mp4.roc
-roc glue ~/src/roc/src/glue/src/CGlue.roc glue platform/main.roc
+# The glue spec isn't in the release tarball; it comes from Roc's source at
+# the same tag (AGENTS.md, "Setting up Roc").
+roc glue "${ROC_SRC:-$HOME/src/roc}/src/glue/src/CGlue.roc" glue platform/main.roc
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64) target=arm64mac ;;
   Darwin-x86_64) target=x64mac ;;
