@@ -59,11 +59,25 @@ Id3 :: [].{
 			_ => 0
 		}
 		walked = Id3.read_frames(body, start, major, tag_unsync)
+		# A frame too big to read gives the size it takes in the stored bytes,
+		# which a reader of the file meets at its offset; in a tag
+		# unsynchronized as a whole that is more than its resynchronized size.
+		stored_size = |fr| match fr.body {
+			TooBig(big) if tag_unsync and major < 4 => {
+				end = fr.offset + fr.size
+				match Id3.stored_positions(stored, [Bytes.sat_sub(end, big.size), end]) {
+					[from, to] => { ..fr, body: TooBig({ ..big, size: Bytes.sat_sub(to, from) }) }
+					_ => fr
+				}
+			}
+			_ => fr
+		}
+		sized = walked.frames.map(stored_size)
 		# Frames say where their data starts in the body; past the header,
 		# and past the bytes resync dropped, is where it starts in the region.
-		data_starts = walked.frames.map(|fr| fr.offset)
+		data_starts = sized.map(|fr| fr.offset)
 		places = if (tag_unsync and major < 4) Id3.stored_positions(stored, data_starts) else data_starts
-		frames = List.map2(walked.frames, places, |fr, place| { ..fr, offset: 10 + place })
+		frames = List.map2(sized, places, |fr, place| { ..fr, offset: 10 + place })
 		ext_warning = Model.texts_if([(start > body.len(), "extended header runs past the tag; frames not read")])
 		{
 			kind: Id3v2({ major, revision }),
@@ -1404,4 +1418,21 @@ expect {
 	size = frames.len()
 	t = Id3.read([0x49, 0x44, 0x33, 3, 0, 0, (size // 2097152).to_u8_wrap(), ((size // 16384) % 128).to_u8_wrap(), ((size // 128) % 128).to_u8_wrap(), (size % 128).to_u8_wrap()].concat(frames))
 	t.clean.comment == Known("note")
+}
+
+# In a tag unsynchronized as a whole, a frame too big to read gives the size
+# it takes as stored: every 0xFF there is followed by a 0x00 the reader of
+# the file meets and resync drops.
+expect {
+	text = [0].concat(List.repeat(0xFF, Model.max_text + 2))
+	stored = text.join_map(|x| if (x == 0xFF) [0xFF, 0] else [x])
+	size = text.len()
+	frame = "TIT2".to_utf8().concat([(size // 16777216).to_u8_wrap(), ((size // 65536) % 256).to_u8_wrap(), ((size // 256) % 256).to_u8_wrap(), (size % 256).to_u8_wrap(), 0, 0]).concat(stored)
+	n = frame.len()
+	header = [0x49, 0x44, 0x33, 3, 0, 0x80, ((n // 2097152) % 128).to_u8_wrap(), ((n // 16384) % 128).to_u8_wrap(), ((n // 128) % 128).to_u8_wrap(), (n % 128).to_u8_wrap()]
+	t = Id3.read(header.concat(frame))
+	match t.frames.first() {
+		Ok({ body: TooBig({ size: stored_size, unsync: TagUnsynchronized }), offset, .. }) => stored_size == stored.len() and offset == 20
+		_ => False
+	}
 }

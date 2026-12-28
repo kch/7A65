@@ -774,9 +774,10 @@ func sparseID3(at func(int64, int64) ([]byte, error), off, n int64) ([]byte, err
 		stop := min(data+size, end)
 		id := string(h[:idLen])
 		if id == "APIC" || id == "PIC" {
-			// A compressed, encrypted or unsynchronized picture (or one with a data
-			// length indicator) is read whole, since its stored bytes aren't its data.
-			plain := major == 2 || major == 3 && h[9]&0xC0 == 0 || major == 4 && h[9]&0x0F == 0
+			// A compressed, encrypted, grouped or unsynchronized picture (or one with
+			// a data length indicator) is read whole, since its data doesn't start
+			// with its encoding byte as stored.
+			plain := major == 2 || major == 3 && h[9]&0xE0 == 0 || major == 4 && h[9]&0x4F == 0
 			if plain {
 				stop = min(stop, data+pictureHead)
 			}

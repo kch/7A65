@@ -904,3 +904,19 @@ func TestTraktor(t *testing.T) {
 		t.Errorf("brief of unreadable data:\n%s", out.String())
 	}
 }
+
+// A grouped picture's data starts after its group byte, so the sparse read
+// takes it whole; its description and size match a full read.
+func TestSparseGroupedPicture(t *testing.T) {
+	desc := append([]byte{0xFF, 0xFE}, bytes.Repeat([]byte{'d', 0}, 3000)...)
+	body := append([]byte{0, 1}, "image/jpeg\x00\x03"...)
+	body = append(append(append(body, desc...), 0, 0), bytes.Repeat([]byte{0xAB}, 5000)...)
+	frame := append([]byte("APIC"), byte(len(body)>>24), byte(len(body)>>16), byte(len(body)>>8), byte(len(body)), 0, 0x20)
+	frame = append(frame, body...)
+	path := writeFile(t, "g.mp3", v23Tag(frame), []byte{0xFF, 0xFB, 0x90, 0})
+	full, _ := json.Marshal(readFileWith(path, true, false).Tags)
+	sparse, _ := json.Marshal(readFileWith(path, false, false).Tags)
+	if !bytes.Equal(full, sparse) {
+		t.Errorf("sparse read differs:\n%s\n%s", full, sparse)
+	}
+}

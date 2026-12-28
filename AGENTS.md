@@ -84,7 +84,8 @@ unsigned arithmetic uses `Bytes.sat_sub` where it could go below zero.
   copied. Its body is `TooBig({ size, unsync })`, saying how its bytes are
   stored unsynchronized, the clean field it would give is `TooBig(size)`,
   listed in the JSON's `too_big`, and a consumer reads the frame from the
-  file by its offset. Pictures are never copied into the JSON, so they have
+  file by its offset: its `data_size` is what it takes there as stored, so
+  in a tag unsynchronized as a whole it includes the 0x00 bytes resync drops. Pictures are never copied into the JSON, so they have
   no limit.
 - `TextValue`: one value of a text, user-text or ID3v1 field frame, with
   its own repair when reading it took one: the text the fix started from
