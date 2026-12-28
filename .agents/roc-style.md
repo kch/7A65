@@ -154,11 +154,8 @@ Of 655 recent functions that walk a list, 370 use only `for`/`while`, 249 only l
 ## Records
 
 40. Update a cursor with `..`: `rest: { ..state, pos: state.pos + 1 }` b88c2c4e5e:test/cli/Issue13052ListFieldNames.roc:38. Common in tests (459 lines); glue and Builtin build records whole.
-41. Destructure in parameters, rest and nominals included: `|{ items, ..rest }, x|`
-    binds the rest of a record, but in 0.1.0 `{ ..rest, items: ... }` can't add the
-    field back ("You cannot add new fields to a record with the record update
-    syntax"); update the whole record instead (`{ ..r, items: r.items.append(x) }`).
-    a9d2a735e1:test/cli/boxy_open_row_rest/Main.roc:21 is from a newer compiler.
+41. Destructure in parameters, rest and nominals included:
+    `push_rest = |{ items, ..rest }, x| { ..rest, items: items.append(x) }` a9d2a735e1:test/cli/boxy_open_row_rest/Main.roc:21
     `names = |Node.({ name, kids })|` 420aeec302:test/cli/DerivedCodecRepeatedNominals.roc:25
 42. Take only what you need with `..`: `{ end, .. } = find_json_string_end(s, start)?` 4603867a77:src/build/roc/Builtin.roc:28285
 43. Pun fields whose names match: `Ok({ value, rest: State.{ bytes } })` b275a7b2f4:test/cli/ParserFormatErrorComposition.roc:10

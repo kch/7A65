@@ -152,6 +152,8 @@ step = |state| { ..state, pos: state.pos + 1 }
 name_of_rest : { items : List(U64), name : Str } -> Str
 name_of_rest = |{ items, ..rest }| if (items.is_empty()) rest.name else ""
 
+push_rest = |{ items, ..rest }, x| { ..rest, items: items.append(x) }
+
 found : Try(U64, [Nope])
 found = Ok(3)
 
@@ -275,6 +277,9 @@ expect step({ pos: 1, name: "a" }) == { pos: 2, name: "a" }
 
 # roc-style.md, rule 41: `..rest` in a parameter binds the other fields.
 expect name_of_rest({ items: [], name: "a" }) == "a"
+
+# roc-style.md, rule 41: an update from that rest can set the field again.
+expect push_rest({ items: [1], n: 0 }, 2) == { items: [1, 2], n: 0 }
 
 # roc-style.md, rule 42: `{ end, .. }` takes only what is needed.
 expect only_end(4) == Ok(4)

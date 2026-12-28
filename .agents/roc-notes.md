@@ -121,9 +121,8 @@ or running it.
   `set -e`, treats a warning as a failure.
 - Don't read a result from its last line: `roc check ... | tail -1` shows
   a blank line, and `roc test` ends with "Compilation failed with N error."
-  on a compile error, while its summary can say "0 compiler errors" for a
-  type error and still exit 1. Check the exit code, or grep for passed,
-  failed, error.
+  on a compile error. Check the exit code, or grep for passed, failed,
+  error.
 
 ## Checks
 
