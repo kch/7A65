@@ -196,17 +196,37 @@ Model :: [].{
 	## "key COMMENT appears 2 times". `noun` names what the names are.
 	repeats : List(Str), Str -> List(Str)
 	repeats = |names, noun| {
-		var $counts = Dict.empty()
-		var $order = []
-		for name in names {
-			seen = $counts.get(name) ?? 0.U64
-			if seen == 1 {
-				$order = $order.append(name)
-			}
-			$counts = $counts.insert(name, seen + 1)
-		}
-		$order.map(|k| "${noun} ${k} appears ${($counts.get(k) ?? 0).to_str()} times")
+		# A name joins `order` on its second appearance, so the warnings follow
+		# the order in which repeats show up.
+		tally = names.fold(
+			{ counts: Dict.empty(), order: [] },
+			|acc, name| {
+				seen = acc.counts.get(name) ?? 0.U64
+				{ counts: acc.counts.insert(name, seen + 1), order: if (seen == 1) acc.order.append(name) else acc.order }
+			},
+		)
+		tally.order.map(|k| "${noun} ${k} appears ${(tally.counts.get(k) ?? 0).to_str()} times")
 	}
+
+	## The texts whose condition holds, in order: the flags or warnings that apply.
+	texts_if : List((Bool, Str)) -> List(Str)
+	texts_if = |pairs| pairs.keep_if(|(on, _)| on).map(|(_, t)| t)
+
+	## Known with an Ok's value, Missing for an Err.
+	opt : Try(a, e) -> Opt(a)
+	opt = |t| match t {
+		Ok(v) => Known(v)
+		Err(_) => Missing
+	}
+
+	## Values trimmed, empty ones dropped, the rest joined with "; ".
+	joined : List(Str) -> Str
+	joined = |values| Str.join_with(values.map(Str.trim).keep_if(|v| v != ""), "; ")
+
+	## The distinct values, in order, at most max_values of them, so checking
+	## for repeats stays cheap.
+	distinct : List(Str) -> List(Str)
+	distinct = |values| values.fold([], |seen, v| if (seen.len() >= Model.max_values or seen.contains(v)) seen else seen.append(v))
 
 	## A field's usable value: Known, or the value a fix produced.
 	usable : Field(a) -> Opt(a)
@@ -432,3 +452,7 @@ expect match Model.Percentage.from(80) {
 	Ok(p) => Model.stars(Percent(p)) == 4
 	Err(_) => False
 }
+expect Model.repeats(["a", "b", "b", "a", "b"], "key") == ["key b appears 3 times", "key a appears 2 times"]
+expect Model.texts_if([(True, "x"), (False, "y"), (True, "z")]) == ["x", "z"]
+expect Model.joined([" a ", "", "b"]) == "a; b"
+expect Model.distinct(["a", "b", "a"]) == ["a", "b"]

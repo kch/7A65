@@ -32,17 +32,15 @@ Bytes :: [].{
 
 	## Latin-1 bytes as text: each byte is the code point of the same number.
 	latin1 : List(U8) -> Str
-	latin1 = |b| {
-		var $out = List.with_capacity(b.len())
-		for x in b {
-			if x < 0x80 {
-				$out = $out.append(x)
-			} else {
-				$out = $out.append(U8.bitwise_or(0xC0, U8.shr_zf_wrap(x, 6))).append(U8.bitwise_or(0x80, U8.bitwise_and(x, 0x3F)))
-			}
-		}
-		Str.from_utf8_lossy($out)
-	}
+	latin1 = |b| Str.from_utf8_lossy(b.fold(List.with_capacity(b.len()), Bytes.append_latin1))
+
+	## `out` with one Latin-1 byte appended as UTF-8: one byte below 0x80, two above.
+	append_latin1 : List(U8), U8 -> List(U8)
+	append_latin1 = |out, x|
+		if (x < 0x80)
+			out.append(x)
+		else
+			out.append(U8.bitwise_or(0xC0, U8.shr_zf_wrap(x, 6))).append(U8.bitwise_or(0x80, U8.bitwise_and(x, 0x3F)))
 
 	## UTF-8 bytes as text, with whether they were valid; invalid bytes read
 	## as replacement characters.

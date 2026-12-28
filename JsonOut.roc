@@ -7,27 +7,20 @@ JsonOut :: [].{
 	## A quoted, escaped JSON string.
 	str : Str -> Str
 	str = |s| {
-		var $out = List.with_capacity(s.count_utf8_bytes() + 2)
-		$out = $out.append(0x22)
-		for b in s.to_utf8() {
-			if b == 0x22 {
-				$out = $out.append(0x5C).append(0x22)
-			} else if b == 0x5C {
-				$out = $out.append(0x5C).append(0x5C)
-			} else if b == 0x0A {
-				$out = $out.append(0x5C).append(0x6E)
-			} else if b == 0x0D {
-				$out = $out.append(0x5C).append(0x72)
-			} else if b == 0x09 {
-				$out = $out.append(0x5C).append(0x74)
-			} else if b < 0x20 or b == 0x7F {
-				$out = $out.concat("\\u00".to_utf8()).concat(Bytes.hex_byte(b).to_utf8())
-			} else {
-				$out = $out.append(b)
-			}
-		}
-		$out = $out.append(0x22)
-		Str.from_utf8_lossy($out)
+		body = s.to_utf8().fold(List.with_capacity(s.count_utf8_bytes() + 2).append(0x22), JsonOut.append_escaped)
+		Str.from_utf8_lossy(body.append(0x22))
+	}
+
+	## `out` with one byte of a JSON string appended, escaped when it must be.
+	append_escaped : List(U8), U8 -> List(U8)
+	append_escaped = |out, b| match b {
+		0x22 => out.append(0x5C).append(0x22)
+		0x5C => out.append(0x5C).append(0x5C)
+		0x0A => out.append(0x5C).append(0x6E)
+		0x0D => out.append(0x5C).append(0x72)
+		0x09 => out.append(0x5C).append(0x74)
+		_ if b < 0x20 or b == 0x7F => out.concat("\\u00".to_utf8()).concat(Bytes.hex_byte(b).to_utf8())
+		_ => out.append(b)
 	}
 
 	num : U64 -> Str
