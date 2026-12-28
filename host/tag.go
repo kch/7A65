@@ -158,7 +158,6 @@ type Frame struct {
 	Values      []TextValue `json:"values"`
 	Desc        *string     `json:"desc"`
 	Lang        string      `json:"lang"`
-	Text        string      `json:"text"`
 	Mime        string      `json:"mime"`
 	PictureType *uint64     `json:"picture_type"`
 	PictureName string      `json:"picture_name"`

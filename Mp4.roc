@@ -272,8 +272,8 @@ Mp4 :: [].{
 		if item.values.is_empty() return [frame(Unknown({ preview: item.contents }))]
 		match item.id {
 			"----" => [{ ..frame(UserText({ desc: item.desc, values: texts.map(Model.plain) })), encoding: Mp4.text_encoding(item.types) }]
-			"\u(a9)cmt" => [frame(Comment({ lang: "", desc: "", text: joined }))]
-			"\u(a9)lyr" => [frame(Lyrics({ lang: "", desc: "", text: joined }))]
+			"\u(a9)cmt" => [{ ..frame(Comment({ lang: "", desc: "", text: Model.plain(joined) })), encoding: Mp4.text_encoding(item.types) }]
+			"\u(a9)lyr" => [{ ..frame(Lyrics({ lang: "", desc: "", text: Model.plain(joined) })), encoding: Mp4.text_encoding(item.types) }]
 			_ => [{ ..frame(Text(texts.map(Model.plain))), encoding: Mp4.text_encoding(item.types) }]
 		}
 	}
@@ -553,7 +553,8 @@ expect {
 }
 
 # Text items carry the encoding their data type declares: 1 UTF-8, 2 UTF-16
-# big-endian. Numbers, pairs, comments and items mixing types carry none.
+# big-endian, comments included. Numbers, pairs and items mixing types carry
+# none.
 expect {
 	items =
 		box(c("nam"), data_box(1, "T".to_utf8()))
@@ -564,7 +565,7 @@ expect {
 			.concat(box(c("alb"), data_box(1, "A".to_utf8()).concat(data_box(2, [0, 0x42]))))
 			.concat(box("----".to_utf8(), box("mean".to_utf8(), [0, 0, 0, 0].concat("com.apple.iTunes".to_utf8())).concat(box("name".to_utf8(), [0, 0, 0, 0].concat("MOOD".to_utf8()))).concat(data_box(1, "calm".to_utf8()))))
 	t = Mp4.read(moov_with(items))
-	t.frames.map(|f| f.encoding) == [Known(Utf8), Known(Utf16Be), Missing, Missing, Missing, Missing, Known(Utf8)]
+	t.frames.map(|f| f.encoding) == [Known(Utf8), Known(Utf16Be), Missing, Missing, Known(Utf8), Missing, Known(Utf8)]
 		and t.frames.map(|f| f.body).get(1) == Ok(Text([Model.plain("A")]))
 }
 

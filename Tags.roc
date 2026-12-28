@@ -47,6 +47,8 @@ Tags :: [].{
 	repair_utf8 = |t| {
 		frame_fixed = |f| match f.body {
 			Text(values) => { ..f, body: Text(values.map(|v| Tags.undo_double_utf8(v, f.encoding))) }
+			Comment(n) => { ..f, body: Comment({ ..n, text: Tags.undo_double_utf8(n.text, f.encoding) }) }
+			Lyrics(n) => { ..f, body: Lyrics({ ..n, text: Tags.undo_double_utf8(n.text, f.encoding) }) }
 			_ => f
 		}
 		field = |fld| match fld {
@@ -179,8 +181,8 @@ Tags :: [].{
 	body_pairs = |body| match body {
 		Text(vs) => ("text", [("values", Tags.values_json(vs))])
 		UserText({ desc, values }) => ("user-text", [("desc", JsonOut.str(desc)), ("values", Tags.values_json(values))])
-		Comment(n) => ("comment", [("lang", JsonOut.str(n.lang)), ("desc", JsonOut.str(n.desc)), ("text", JsonOut.str(n.text))])
-		Lyrics(n) => ("lyrics", [("lang", JsonOut.str(n.lang)), ("desc", JsonOut.str(n.desc)), ("text", JsonOut.str(n.text))])
+		Comment(n) => ("comment", [("lang", JsonOut.str(n.lang)), ("desc", JsonOut.str(n.desc)), ("values", Tags.values_json([n.text]))])
+		Lyrics(n) => ("lyrics", [("lang", JsonOut.str(n.lang)), ("desc", JsonOut.str(n.desc)), ("values", Tags.values_json([n.text]))])
 		Picture(p) => (
 			"picture",
 			[
@@ -310,7 +312,7 @@ Tags :: [].{
 			.concat(n("movement_total", Model.total_of(c.movement)))
 			.concat(if (c.pictures == 0) [] else [("pictures", JsonOut.num(c.pictures))])
 			.concat(if (c.lyrics) [("lyrics", JsonOut.bool(True))] else [])
-		verdicts = [("date", Tags.judged(c.date)), ("track", Tags.judged(c.track)), ("disc", Tags.judged(c.disc)), ("bpm", Tags.judged(c.bpm)), ("key", Tags.judged(c.key)), ("energy", Tags.judged(c.energy)), ("title", Tags.judged(c.title)), ("artist", Tags.judged(c.artist)), ("album", Tags.judged(c.album)), ("album_artist", Tags.judged(c.album_artist)), ("composer", Tags.judged(c.composer)), ("grouping", Tags.judged(c.grouping)), ("work", Tags.judged(c.work)), ("movement", Tags.judged(c.movement))]
+		verdicts = [("date", Tags.judged(c.date)), ("track", Tags.judged(c.track)), ("disc", Tags.judged(c.disc)), ("bpm", Tags.judged(c.bpm)), ("key", Tags.judged(c.key)), ("energy", Tags.judged(c.energy)), ("title", Tags.judged(c.title)), ("artist", Tags.judged(c.artist)), ("album", Tags.judged(c.album)), ("album_artist", Tags.judged(c.album_artist)), ("composer", Tags.judged(c.composer)), ("grouping", Tags.judged(c.grouping)), ("work", Tags.judged(c.work)), ("movement_name", Tags.judged(c.movement_name)), ("movement", Tags.judged(c.movement)), ("comment", Tags.judged(c.comment))]
 		fixed = verdicts.keep_oks(|(name, j)| match j { Repaired(raw, how) => Ok(JsonOut.obj([("field", JsonOut.str(name)), ("raw", JsonOut.str(raw)), ("how", JsonOut.str(how))])), _ => Err(None) })
 		invalid = verdicts.keep_oks(|(name, j)| match j { Unusable(raw) => Ok(JsonOut.obj([("field", JsonOut.str(name)), ("raw", JsonOut.str(raw))])), _ => Err(None) })
 		JsonOut.obj(
@@ -421,4 +423,10 @@ expect {
 		and read.contains("\"warnings\":[],\"type\":\"traktor\",\"owner\":\"TRAKTOR4\",\"data_size\":${good.len().to_str()},\"traktor\":${analysis}}")
 		and broken.contains("\"warnings\":[\"Traktor data could not be read: chunk \\\"TRMD\\\" says 44 bytes, more than its parent holds\"],\"type\":\"owned\",\"owner\":\"TRAKTOR4\"")
 		and broken.contains("\"dj_data\":[\"Traktor\"]}")
+}
+
+# A repaired comment is listed among the clean record's repairs.
+expect {
+	json = Tags.clean_json({ ..Model.empty_clean, comment: Fixed({ value: "Caf\u(e9)", raw: "Caf\u(c3)\u(a9)", how: Utf8AsLatin1 }) })
+	json.contains("{\"field\":\"comment\",\"raw\":\"Caf\u(c3)\u(a9)\",\"how\":\"utf8-as-latin1\"}")
 }

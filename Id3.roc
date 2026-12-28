@@ -307,7 +307,7 @@ Id3 :: [].{
 	read_body = |major, raw_id, d| {
 		body = Id3.repaired_body(major, raw_id, d) ?? Id3.plain_body(major, raw_id, d)
 		encoding = match body {
-			Text(_) | UserText(_) => Id3.declared_encoding(d)
+			Text(_) | UserText(_) | Comment(_) | Lyrics(_) => Id3.declared_encoding(d)
 			_ => Missing
 		}
 		match body {
@@ -348,8 +348,8 @@ Id3 :: [].{
 				UserText({ desc: Id3.decode(desc.value, enc), values: Id3.text_values(d.drop_first(desc.next), enc).map(Model.plain) })
 			}
 			_ if id.starts_with("T") => Text(Id3.text_values(d.drop_first(1), enc).map(Model.plain))
-			"COMM" => Comment(Id3.read_note(d, enc))
-			"USLT" => Lyrics(Id3.read_note(d, enc))
+			"COMM" => Comment(Id3.read_note(d, enc, major))
+			"USLT" => Lyrics(Id3.read_note(d, enc, major))
 			"APIC" => {
 				mime = Id3.take_term(d, 1, 0)
 				desc = Id3.take_term(d, mime.next + 1, enc)
@@ -381,12 +381,13 @@ Id3 :: [].{
 		}
 	}
 
-	## A COMM or USLT body: language, description, text.
-	read_note : List(U8), U8 -> Model.Note
-	read_note = |d, enc| {
+	## A COMM or USLT body: language, description, and the text, checked and
+	## repaired like a text frame's values.
+	read_note : List(U8), U8, U8 -> Model.Note
+	read_note = |d, enc, major| {
 		desc = Id3.take_term(d, 4, enc)
 		text = Id3.take_term(d, desc.next, enc)
-		{ lang: Bytes.latin1(d.sublist({ start: 1, len: 3 })), desc: Id3.decode(desc.value, enc), text: Id3.decode(text.value, enc) }
+		{ lang: Bytes.latin1(d.sublist({ start: 1, len: 3 })), desc: Id3.decode(desc.value, enc), text: Id3.decode_checked(text.value, enc, major) }
 	}
 
 	# ID3v1 and Enhanced TAG
@@ -556,7 +557,7 @@ Id3 :: [].{
 			disc,
 			date,
 			genres: Id3.genres_of(frames),
-			comment: Model.field_of(Id3.comment_of(frames)),
+			comment: Id3.comment_of(frames),
 			bpm: Model.tempo_from(text(["TBPM", "TBP"])),
 			key: Model.key_from(text(["TKEY", "TKE"])),
 			energy: Model.energy_from(Id3.user_text(frames, "energylevel")),
@@ -579,7 +580,7 @@ Id3 :: [].{
 			movement: Model.position(text(["MVIN"])),
 			pictures: frames.keep_oks(Model.picture_of).len(),
 			lyrics: frames.any(|f| match f.body {
-				Lyrics(n) => n.text.trim() != ""
+				Lyrics(n) => n.text.text.trim() != ""
 				_ => False
 			}),
 		}
@@ -714,20 +715,25 @@ Id3 :: [].{
 
 	## The comment with no description, or else the first one that isn't an
 	## iTunes data comment such as iTunNORM or iTunSMPB.
-	comment_of : List(Model.Frame) -> Model.Opt(Str)
+	## It is fixed when its text was repaired.
+	comment_of : List(Model.Frame) -> Model.Field(Str)
 	comment_of = |frames| {
 		notes = frames.keep_oks(Id3.comment_note).keep_if(|n| n.text != "")
 		picked = match notes.find_first(|n| n.desc == "") {
 			Ok(plain) => Ok(plain)
 			Err(_) => notes.find_first(|n| !n.desc.starts_with("iTun"))
 		}
-		Model.opt(picked.map_ok(|n| n.text))
+		match picked {
+			Ok({ text, repair: Known(r), .. }) => Fixed({ value: text, raw: r.stored, how: r.how })
+			Ok({ text, .. }) => Known(text)
+			Err(_) => Missing
+		}
 	}
 
-	## A comment frame's description and trimmed text.
-	comment_note : Model.Frame -> Try({ desc : Str, text : Str }, [NotComment])
+	## A comment frame's description, trimmed text and the text's repair.
+	comment_note : Model.Frame -> Try({ desc : Str, text : Str, repair : Model.Opt(Model.Repair) }, [NotComment])
 	comment_note = |f| match f.body {
-		Comment({ desc, text, .. }) => Ok({ desc, text: text.trim() })
+		Comment({ desc, text, .. }) => Ok({ desc, text: text.text.trim(), repair: text.repair })
 		_ => Err(NotComment)
 	}
 
@@ -1072,8 +1078,8 @@ expect {
 	}
 }
 
-# Text frames carry the encoding their first byte declares; other frames, and
-# a byte that names no encoding, carry none.
+# Text, comment and lyrics frames carry the encoding their first byte
+# declares; other frames, and a byte that names no encoding, carry none.
 expect {
 	frame = |id, body| id.to_utf8().concat([0, 0, 0, body.len().to_u8_wrap(), 0, 0]).concat(body)
 	frames =
@@ -1086,7 +1092,7 @@ expect {
 			.concat(frame("COMM", [0].concat("eng".to_utf8()).concat([0]).concat("a".to_utf8())))
 			.concat(frame("WOAR", "http://example.org".to_utf8()))
 	t = Id3.read([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames))
-	t.frames.map(|f| f.encoding) == [Known(Latin1), Known(Utf16), Known(Utf16Be), Known(Utf8), Known(Utf8), Missing, Missing, Missing]
+	t.frames.map(|f| f.encoding) == [Known(Latin1), Known(Utf16), Known(Utf16Be), Known(Utf8), Known(Utf8), Missing, Known(Latin1), Missing]
 }
 
 # ID3v1 and Enhanced TAG text fields are Latin-1; the track, genre and speed,
@@ -1167,4 +1173,15 @@ expect {
 		Ok(f) => f.warnings == [] and f.body == Compressed({ decompressed: Known(9), data: zlib })
 		Err(_) => False
 	}
+}
+
+# A comment's text is repaired like a text frame's: UTF-8 in a frame that
+# declares Latin-1 reads as UTF-8, the frame keeps the repair, and the clean
+# comment is fixed.
+expect {
+	body = [0].concat("eng".to_utf8()).concat([0]).concat("Caf\u(e9)".to_utf8())
+	frame = "COMM".to_utf8().concat([0, 0, 0, body.len().to_u8_wrap(), 0, 0]).concat(body)
+	t = Id3.read([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, frame.len().to_u8_wrap()].concat(frame))
+	t.clean.comment == Fixed({ value: "Caf\u(e9)", raw: "Caf\u(c3)\u(a9)", how: Utf8AsLatin1 })
+		and (t.frames.first() ?? { id: "", size: 0, flags: [], warnings: [], encoding: Missing, body: Encrypted }).encoding == Known(Latin1)
 }

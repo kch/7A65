@@ -139,7 +139,7 @@ Model :: [].{
 	]
 
 	## A comment or lyrics: language, description, text.
-	Note : { lang : Str, desc : Str, text : Str }
+	Note : { lang : Str, desc : Str, text : TextValue }
 
 	# The clean record: one tag's values, checked, and the types they use.
 

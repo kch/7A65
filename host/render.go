@@ -160,7 +160,7 @@ func frameText(f Frame) string {
 		if d := str(f.Desc); d != "" {
 			s += d + ": "
 		}
-		return s + f.Text
+		return s + strings.Join(texts(f.Values), " / ")
 	case "picture":
 		s := fmt.Sprintf("%s, %s, %s", f.PictureName, f.Mime, bytesText(num(f.DataSize)))
 		if d := str(f.Desc); d != "" {
