@@ -28,18 +28,21 @@ Ape :: [].{
 		end = if (has_footer) n - 32 else n
 		walked = Ape.read_items(bytes.sublist({ start, len: Bytes.sat_sub(end, start) }), count, number)
 		flags = Model.texts_if([(has_header, "header"), (has_footer, "footer"), (Ape.flag(tag_flags, 0), "read-only")])
-		version_warning =
-			if (n < 32 or !Ape.magic_at(bytes, at))
-				["region is shorter than an APE header"]
-			else if (number != 1000 and number != 2000)
-				["unknown APE version ${number.to_str()}, read as version 2"]
-			else
-				[]
+		version_warning = match (n < 32 or !Ape.magic_at(bytes, at), number) {
+			(True, _) => ["region is shorter than an APE header"]
+			(_, 1000) | (_, 2000) => []
+			_ => ["unknown APE version ${number.to_str()}, read as version 2"]
+		}
 		expected = Bytes.sat_sub(end, start) + (if (has_footer) 32 else 0)
 		size_warning = Model.texts_if([(n >= 32 and declared != expected, "tag says ${declared.to_str()} bytes, region holds ${expected.to_str()}")])
 		frames = walked.read.map(|r| r.frame)
+		version = match number {
+			1000 => V1
+			2000 => V2
+			_ => Other(number)
+		}
 		{
-			kind: Ape(if (number == 1000) V1 else if (number == 2000) V2 else Other(number)),
+			kind: Ape(version),
 			size: n,
 			flags,
 			warnings: version_warning.concat(size_warning).concat(walked.warnings),
@@ -166,12 +169,17 @@ Ape :: [].{
 	cover = |key, data| {
 		name_end = data.find_first_index(|x| x == 0) ?? data.len()
 		image = data.drop_first(name_end + 1)
-		mime =
-			if (image.starts_with([0xFF, 0xD8])) "image/jpeg"
-			else if (image.starts_with([0x89, 0x50, 0x4E, 0x47])) "image/png"
-			else if (image.starts_with("GIF".to_utf8())) "image/gif"
-			else ""
-		kind = if (key.contains("front")) 3 else if (key.contains("back")) 4 else 0
+		mime = match image {
+			[0xFF, 0xD8, ..] => "image/jpeg"
+			[0x89, 0x50, 0x4E, 0x47, ..] => "image/png"
+			[0x47, 0x49, 0x46, ..] => "image/gif"
+			_ => ""
+		}
+		kind = match key {
+			_ if key.contains("front") => 3
+			_ if key.contains("back") => 4
+			_ => 0
+		}
 		Picture({ mime, kind, desc: Bytes.latin1(data.take_first(name_end)), size: image.len(), data: image })
 	}
 
