@@ -15,6 +15,7 @@ Model :: [].{
 		Ape({ version : U8 }),
 		Lyrics3({ version : U8 }),
 		Flac,
+		Mp4,
 		Unknown,
 	]
 

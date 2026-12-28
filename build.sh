@@ -10,6 +10,7 @@ roc test Id3.roc
 roc test Ape.roc
 roc test Lyrics3.roc
 roc test Flac.roc
+roc test Mp4.roc
 roc glue ~/src/roc/src/glue/src/CGlue.roc glue platform/main.roc
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64) target=arm64mac ;;

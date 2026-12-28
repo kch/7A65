@@ -1,0 +1,658 @@
+## Reads the iTunes-style tags in an MP4 file's moov box into a typed tag.
+##
+## The region is one whole moov box, header included, as the host found it in
+## the file. The tags live at moov/udta/meta/ilst: one box per item, named by
+## its four-byte type ("©nam", "trkn", "----"), each holding one or more data
+## boxes with a type code and the value. Nothing here trusts a size field:
+## every box is checked against its parent, a broken box ends its level with
+## a warning, and the walk follows the fixed path down, never recursing.
+
+import Bytes
+import JsonOut
+import Model
+import Names
+
+Mp4 :: [].{
+
+	## The tag for one moov region.
+	read : List(U8) -> Model.Tag
+	read = |moov| {
+		found = Mp4.items_of(moov)
+		frames = found.items.fold([], |acc, item| acc.concat(Mp4.frames_of(item)))
+		{
+			kind: Mp4,
+			size: moov.len(),
+			flags: found.flags,
+			warnings: found.warnings,
+			frames,
+			clean: Mp4.clean_of(found.items),
+		}
+	}
+
+	# Boxes
+
+	## The boxes laid end to end in `b` from `from` to `to`. A box whose size
+	## is too small for its header or runs past `to` ends the walk with a
+	## warning. Fewer than 8 bytes left over at the end are padding.
+	boxes : List(U8), U64, U64, Str -> { boxes : List(Atom), warnings : List(Str) }
+	boxes = |b, from, to, place| {
+		var $pos = from
+		var $out = []
+		var $warnings = []
+		var $done = False
+		while !$done and $pos + 8 <= to {
+			size32 = Bytes.be32(b, $pos)
+			left = to - $pos
+			(size, header) =
+				if (size32 == 1)
+					(Bytes.be64(b, $pos + 8), 16)
+				else if (size32 == 0)
+					(left, 8)
+				else
+					(size32, 8)
+			kind = Bytes.latin1(b.sublist({ start: $pos + 4, len: 4 }))
+			if size < header or size > left {
+				$warnings = $warnings.append("${place}: box \"${kind}\" at byte ${$pos.to_str()} says ${size.to_str()} bytes, ${left.to_str()} left; rest skipped")
+				$done = True
+			} else {
+				$out = $out.append({ kind, start: $pos, body: $pos + header, end: $pos + size })
+				$pos = $pos + size
+			}
+		}
+		{ boxes: $out, warnings: $warnings }
+	}
+
+	## The boxes of one kind among `bs`.
+	only : List(Atom), Str -> List(Atom)
+	only = |bs, kind| bs.keep_if(|x| x.kind == kind)
+
+	## Finds every udta/meta/ilst in the moov box and reads its items.
+	items_of : List(U8) -> { items : List(Item), flags : List(Str), warnings : List(Str) }
+	items_of = |moov| {
+		header = if (Bytes.be32(moov, 0) == 1) 16 else 8
+		top = Mp4.boxes(moov, header, moov.len(), "moov")
+		var $warnings = top.warnings
+		var $flags = []
+		var $items = []
+		udtas = Mp4.only(top.boxes, "udta")
+		if !Mp4.only(top.boxes, "meta").is_empty() {
+			$warnings = $warnings.append("moov holds a meta box of its own (QuickTime metadata), not read")
+		} else {}
+		if udtas.len() > 1 {
+			$warnings = $warnings.append("${udtas.len().to_str()} udta boxes in moov, all read")
+		} else {}
+		if udtas.is_empty() {
+			$warnings = $warnings.append("no udta box: the file holds no iTunes tags")
+		} else {}
+		for udta in udtas {
+			inner = Mp4.boxes(moov, udta.body, udta.end, "udta")
+			$warnings = $warnings.concat(inner.warnings)
+			metas = Mp4.only(inner.boxes, "meta")
+			loose = inner.boxes.keep_if(|x| x.kind.starts_with("\u(a9)")).map(|x| x.kind)
+			if !loose.is_empty() {
+				$warnings = $warnings.append("udta holds QuickTime text items outside meta, not read: ${Str.join_with(loose, " ")}")
+			} else {}
+			if metas.is_empty() {
+				$warnings = $warnings.append("udta has no meta box")
+			} else {}
+			if metas.len() > 1 {
+				$warnings = $warnings.append("${metas.len().to_str()} meta boxes in udta, all read")
+			} else {}
+			for meta in metas {
+				# iTunes writes meta as a full box (4 bytes of version and flags);
+				# QuickTime-style meta starts with its children, hdlr first.
+				quicktime = Mp4.kind_at(moov, meta.body + 4) == "hdlr"
+				if quicktime and !$flags.contains("quicktime-meta") {
+					$flags = $flags.append("quicktime-meta")
+				} else {}
+				children = Mp4.boxes(moov, if (quicktime) meta.body else meta.body + 4, meta.end, "meta")
+				$warnings = $warnings.concat(children.warnings)
+				ilsts = Mp4.only(children.boxes, "ilst")
+				if ilsts.is_empty() {
+					$warnings = $warnings.append("meta has no ilst box")
+				} else {}
+				for ilst in ilsts {
+					entries = Mp4.boxes(moov, ilst.body, ilst.end, "ilst")
+					$warnings = $warnings.concat(entries.warnings)
+					for entry in entries.boxes {
+						$items = $items.append(Mp4.read_item(moov, entry))
+					}
+				}
+			}
+		}
+		{ items: $items, flags: $flags, warnings: $warnings }
+	}
+
+	kind_at : List(U8), U64 -> Str
+	kind_at = |b, pos| Bytes.latin1(b.sublist({ start: pos, len: 4 }))
+
+	# Items
+
+	## One ilst item: its data boxes decoded by type, and for a free-form
+	## "----" item the mean and name that make up its key.
+	read_item : List(U8), Atom -> Item
+	read_item = |b, entry| {
+		id = entry.kind
+		inner = Mp4.boxes(b, entry.body, entry.end, id)
+		var $warnings = inner.warnings
+		var $values = []
+		var $types = []
+		var $mean = ""
+		var $name = ""
+		for child in inner.boxes {
+			if child.kind == "data" {
+				if child.end < child.body + 8 {
+					$warnings = $warnings.append("data box of ${(child.end - child.start).to_str()} bytes is too short for its header")
+				} else {
+					code = Bytes.be24(b, child.body + 1)
+					d = b.sublist({ start: child.body + 8, len: child.end - child.body - 8 })
+					decoded = Mp4.value_of(id, code, d)
+					$values = $values.concat(decoded.values)
+					$warnings = $warnings.concat(decoded.warnings)
+					if !$types.contains(code) {
+						$types = $types.append(code)
+					} else {}
+				}
+			} else if child.kind == "mean" {
+				$mean = Mp4.full_box_text(b, child)
+			} else if child.kind == "name" {
+				$name = Mp4.full_box_text(b, child)
+			} else {}
+		}
+		datas = Mp4.only(inner.boxes, "data").len()
+		if datas == 0 {
+			$warnings = $warnings.append("item holds no data box")
+		} else if datas > 1 and id != "covr" {
+			$warnings = $warnings.append("item holds ${datas.to_str()} data boxes")
+		} else {}
+		desc = if (id == "----") (if ($mean == "") $name else "${$mean}:${$name}") else ""
+		others = inner.boxes.keep_if(|x| x.kind != "data" and x.kind != "mean" and x.kind != "name")
+		contents =
+			if (!others.is_empty())
+				Str.join_with(others.map(|x| "${x.kind} (${(x.end - x.start).to_str()} bytes)"), ", ")
+			else if (inner.boxes.is_empty())
+				Bytes.hex(b.sublist({ start: entry.body, len: entry.end - entry.body }))
+			else
+				""
+		{ id, desc, size: entry.end - entry.start, types: $types, values: $values, contents, warnings: $warnings }
+	}
+
+	## The text of a mean or name box, after its 4 bytes of version and flags.
+	full_box_text : List(U8), Atom -> Str
+	full_box_text = |b, x| {
+		start = x.body + 4
+		len = if (x.end > start) x.end - start else 0
+		Str.from_utf8_lossy(b.sublist({ start, len }))
+	}
+
+	## A data box's value by its type code: 1 UTF-8, 2 UTF-16BE, 13 JPEG,
+	## 14 PNG, 27 BMP, 21 signed and 22 unsigned big-endian integers, and 0 for
+	## values whose meaning the item implies (trkn and disk pairs, numbers).
+	value_of : Str, U64, List(U8) -> { values : List(Value), warnings : List(Str) }
+	value_of = |id, code, d| {
+		if code == 1 {
+			Mp4.utf8_values(d)
+		} else if code == 2 {
+			{ values: [Text(Str.from_utf16_be_lossy(d))], warnings: [] }
+		} else if id == "covr" or code == 13 or code == 14 or code == 27 {
+			mime = Mp4.image_mime(code, d)
+			{ values: [Image(code, mime, d)], warnings: if (mime == "") ["image of data type ${code.to_str()} in an unknown format"] else [] }
+		} else if code == 21 or code == 22 or (code == 0 and Mp4.numeric_items.contains(id)) {
+			if d.is_empty() or d.len() > 8 {
+				{ values: [Bytes(d)], warnings: ["integer of ${d.len().to_str()} bytes"] }
+			} else {
+				{ values: [Mp4.integer(d, code == 21)], warnings: [] }
+			}
+		} else if code == 0 and (id == "trkn" or id == "disk") {
+			Mp4.pair_value(id, d)
+		} else {
+			{ values: [Bytes(d)], warnings: [] }
+		}
+	}
+
+	## Items whose implicit (type 0) data is a big-endian unsigned integer.
+	numeric_items : List(Str)
+	numeric_items = ["tmpo", "cpil", "gnre", "rtng", "stik", "pgap", "hdvd", "pcst", "tvsn", "tves", "akID", "cnID", "atID", "plID", "geID", "sfID", "cmID"]
+
+	## UTF-8 text. Fixed-size fields some writers fill with NULs: the NULs are
+	## cut, and text on both sides of an inner NUL becomes separate values.
+	utf8_values : List(U8) -> { values : List(Value), warnings : List(Str) }
+	utf8_values = |d| {
+		bad = match Str.from_utf8(d) {
+			Ok(_) => []
+			Err(_) => ["text is not valid UTF-8"]
+		}
+		if d.contains(0) {
+			parts = d.split_on(0).keep_if(|p| !p.is_empty())
+			texts = if (parts.is_empty()) [""] else parts.map(Str.from_utf8_lossy)
+			{ values: texts.map(|x| Text(x)), warnings: bad.append("text holds NUL bytes, cut") }
+		} else {
+			{ values: [Text(Str.from_utf8_lossy(d))], warnings: bad }
+		}
+	}
+
+	image_mime : U64, List(U8) -> Str
+	image_mime = |code, d| {
+		if (code == 13 or d.starts_with([0xFF, 0xD8]))
+			"image/jpeg"
+		else if (code == 14 or d.starts_with([0x89, 0x50, 0x4E, 0x47]))
+			"image/png"
+		else if (code == 27 or d.starts_with([0x42, 0x4D]))
+			"image/bmp"
+		else if (d.starts_with([0x47, 0x49, 0x46]))
+			"image/gif"
+		else
+			""
+	}
+
+	## A big-endian integer of 1 to 8 bytes, signed or not.
+	integer : List(U8), Bool -> Value
+	integer = |d, signed| {
+		v = d.fold(0, |acc, x| U64.shl_wrap(acc, 8) + x.to_u64())
+		top = Bytes.byte(d, 0) >= 0x80
+		if !signed or !top {
+			Num({ neg: False, mag: v })
+		} else if d.len() == 8 {
+			Num({ neg: True, mag: (18446744073709551615 - v) + 1 })
+		} else {
+			Num({ neg: True, mag: U64.shl_wrap(1, (d.len() * 8).to_u8_wrap()) - v })
+		}
+	}
+
+	## trkn and disk: two reserved bytes, the number, the total, and for trkn
+	## two more reserved bytes. Shorter or longer data is read as far as it goes.
+	pair_value : Str, List(U8) -> { values : List(Value), warnings : List(Str) }
+	pair_value = |id, d| {
+		n = d.len()
+		odd = if (n == 8 or n == 6) [] else ["${id} data is ${n.to_str()} bytes, not ${if (id == "trkn") "8" else "6"}"]
+		if n < 4 {
+			{ values: [Bytes(d)], warnings: odd }
+		} else {
+			{ values: [Pair(Bytes.be16(d, 2), if (n >= 6) Bytes.be16(d, 4) else 0)], warnings: odd }
+		}
+	}
+
+	# Frames
+
+	## The frames for one item: one per item, or one per picture for covr.
+	frames_of : Item -> List(Model.Frame)
+	frames_of = |item| {
+		flags = item.types.map(Mp4.type_name)
+		frame = |body| { id: item.id, size: item.size, flags, warnings: item.warnings, body }
+		texts = item.values.map(|v| Mp4.value_text(item.id, v))
+		joined = Str.join_with(texts, "; ")
+		if item.id == "covr" and !item.values.is_empty() {
+			item.values.map(
+				|v| match v {
+					Image(code, mime, data) => { ..frame(Picture({ mime, kind: 3, desc: "", size: data.len(), data })), flags: [Mp4.type_name(code)] }
+					_ => frame(Unknown({ preview: Mp4.value_text(item.id, v) }))
+				},
+			)
+		} else if item.values.is_empty() {
+			[frame(Unknown({ preview: item.contents }))]
+		} else if item.id == "----" {
+			[frame(UserText({ desc: item.desc, values: texts }))]
+		} else if item.id == "\u(a9)cmt" {
+			[frame(Comment({ lang: "", desc: "", text: joined }))]
+		} else if item.id == "\u(a9)lyr" {
+			[frame(Lyrics({ lang: "", desc: "", text: joined }))]
+		} else {
+			[frame(Text(texts))]
+		}
+	}
+
+	type_name : U64 -> Str
+	type_name = |code| match code {
+		0 => "implicit"
+		1 => "utf-8"
+		2 => "utf-16"
+		13 => "jpeg"
+		14 => "png"
+		21 => "integer"
+		22 => "unsigned"
+		27 => "bmp"
+		_ => "type ${code.to_str()}"
+	}
+
+	## One value as text: gnre and rtng numbers get their names, pairs read
+	## "3/12", images their format and size, other bytes a hex preview.
+	value_text : Str, Value -> Str
+	value_text = |id, v| match v {
+		Text(s) => s
+		Num({ neg, mag }) =>
+			if neg {
+				"-${mag.to_str()}"
+			} else if id == "gnre" {
+				"${mag.to_str()} ${Mp4.genre(mag) ?? "unknown"}"
+			} else if id == "rtng" {
+				"${mag.to_str()} ${Mp4.advisory(mag)}"
+			} else {
+				mag.to_str()
+			}
+		Pair(n, total) => if (total == 0) n.to_str() else "${n.to_str()}/${total.to_str()}"
+		Image(_, mime, data) => "${if (mime == "") "image" else mime}, ${data.len().to_str()} bytes"
+		Bytes(d) => Bytes.hex(d)
+	}
+
+	## gnre holds an ID3v1 genre number plus one.
+	genre : U64 -> Try(Str, [NotFound])
+	genre = |n| if (n == 0) Err(NotFound) else Names.genre(n - 1)
+
+	## rtng is the content advisory, not a star rating.
+	advisory : U64 -> Str
+	advisory = |n| match n {
+		0 => "none"
+		1 => "explicit"
+		2 => "clean"
+		4 => "explicit"
+		_ => "unknown"
+	}
+
+	# The clean record
+
+	clean_of : List(Item) -> Model.Clean
+	clean_of = |items| {
+		text = |id| Mp4.first_text(items, |item| item.id == id)
+		free = |names| Mp4.first_text(items, |item| item.id == "----" and names.contains(item.desc))
+		track = Mp4.position(items, "trkn")
+		disc = Mp4.position(items, "disk")
+		date = text("\u(a9)day")
+		genre_text = text("\u(a9)gen")
+		bpm = Mp4.first_number(items, "tmpo")
+		compilation = Mp4.first_number(items, "cpil")
+		key_names = ["com.apple.iTunes:initialkey", "com.apple.iTunes:KEY", "com.apple.iTunes:key"]
+		{
+			..Model.empty_clean,
+			title: text("\u(a9)nam"),
+			artist: text("\u(a9)ART"),
+			album: text("\u(a9)alb"),
+			album_artist: text("aART"),
+			track,
+			disc,
+			date,
+			genres: match genre_text {
+				Known(g) => [g]
+				Missing => match Mp4.first_number(items, "gnre") {
+					Known(n) => [Mp4.genre(n) ?? "Unknown (${n.to_str()})"]
+					Missing => []
+				}
+			},
+			comment: text("\u(a9)cmt"),
+			bpm: match bpm {
+				Known(n) if n > 0 => Known(n.to_str())
+				_ => text("tmpo")
+			},
+			key: free(key_names),
+			compilation: match compilation {
+				Known(n) => Known(n != 0)
+				Missing => Missing
+			},
+			composer: text("\u(a9)wrt"),
+			grouping: text("\u(a9)grp"),
+			pictures: items.keep_if(|i| i.id == "covr").fold(
+				0,
+				|acc, i| acc + i.values.count_if(
+					|v| match v {
+						Image(_, _, _) => True
+						_ => False
+					},
+				),
+			),
+			lyrics: match text("\u(a9)lyr") {
+				Known(_) => True
+				Missing => False
+			},
+		}
+	}
+
+	## The text values of the first matching item that has any, trimmed and
+	## joined.
+	first_text : List(Item), (Item -> Bool) -> Model.Opt(Str)
+	first_text = |items, pick| {
+		var $found = Missing
+		for item in items {
+			if $found == Missing and pick(item) {
+				texts = item.values.keep_if(
+					|v| match v {
+						Text(_) => True
+						_ => False
+					},
+				)
+				joined = Str.join_with(texts.map(|v| Mp4.value_text(item.id, v).trim()).keep_if(|s| s != ""), "; ")
+				if joined != "" {
+					$found = Known(joined)
+				} else {}
+			} else {}
+		}
+		$found
+	}
+
+	## The first non-negative number among an item's values, or text that
+	## reads as one.
+	first_number : List(Item), Str -> Model.Opt(U64)
+	first_number = |items, id| {
+		var $found = Missing
+		for item in items {
+			if item.id == id {
+				for v in item.values {
+					if $found == Missing {
+						$found = match v {
+							Num({ neg: False, mag }) => Known(mag)
+							Text(s) => Model.number(s)
+							_ => Missing
+						}
+					} else {}
+				}
+			} else {}
+		}
+		$found
+	}
+
+	## trkn or disk as number and total, from a binary pair or from text such
+	## as "3/12". Zero means not set.
+	position : List(Item), Str -> { number : Model.Opt(U64), total : Model.Opt(U64) }
+	position = |items, id| {
+		var $found = { number: Missing, total: Missing }
+		var $done = False
+		for item in items {
+			if !$done and item.id == id {
+				for v in item.values {
+					if !$done {
+						match v {
+							Pair(n, total) => {
+								$found = { number: Mp4.nonzero(n), total: Mp4.nonzero(total) }
+								$done = True
+							}
+							Text(s) => {
+								(a, b) = match s.split_first("/") {
+									Ok({ before, after }) => (before, after)
+									Err(_) => (s, "")
+								}
+								$found = { number: Model.number(a), total: Model.number(b) }
+								$done = True
+							}
+							_ => {}
+						}
+					} else {}
+				}
+			} else {}
+		}
+		$found
+	}
+
+	nonzero : U64 -> Model.Opt(U64)
+	nonzero = |n| if (n == 0) Missing else Known(n)
+
+	# Bytes
+}
+
+
+Atom : { kind : Str, start : U64, body : U64, end : U64 }
+
+## One ilst item. `contents` names the boxes in it other than data, mean and
+## name, or previews its bytes when they are not boxes.
+Item : { id : Str, desc : Str, size : U64, types : List(U64), values : List(Value), contents : Str, warnings : List(Str) }
+
+Value : [
+	Text(Str),
+	Num({ neg : Bool, mag : U64 }),
+	Pair(U64, U64),
+	Image(U64, Str, List(U8)),
+	Bytes(List(U8)),
+]
+
+# Tests. Fixtures are moov boxes built here from synthetic text.
+
+be32_bytes : U64 -> List(U8)
+be32_bytes = |n| [n // 16777216, (n // 65536) % 256, (n // 256) % 256, n % 256].map(|x| x.to_u8_wrap())
+
+box : List(U8), List(U8) -> List(U8)
+box = |kind, body| be32_bytes(body.len() + 8).concat(kind).concat(body)
+
+data : U64, List(U8) -> List(U8)
+data = |code, value| box("data".to_utf8(), [0, 0, 0, code.to_u8_wrap(), 0, 0, 0, 0].concat(value))
+
+## An iTunes item type: 0xA9 then three letters.
+c : Str -> List(U8)
+c = |s| [0xA9].concat(s.to_utf8())
+
+## A moov box holding one udta/meta/ilst with these items, meta in iTunes style.
+moov_with : List(U8) -> List(U8)
+moov_with = |items| {
+	hdlr = box("hdlr".to_utf8(), List.repeat(0, 25))
+	meta = box("meta".to_utf8(), [0, 0, 0, 0].concat(hdlr).concat(box("ilst".to_utf8(), items)))
+	box("moov".to_utf8(), box("mvhd".to_utf8(), List.repeat(0, 100)).concat(box("udta".to_utf8(), meta)))
+}
+
+
+# Every common item, a free-form item, and a cover.
+expect {
+	items =
+		box(c("nam"), data(1, "Sample Title".to_utf8()))
+			.concat(box(c("ART"), data(1, "Some Band".to_utf8())))
+			.concat(box("aART".to_utf8(), data(1, "Various".to_utf8())))
+			.concat(box(c("alb"), data(1, "Record".to_utf8())))
+			.concat(box(c("grp"), data(1, "Set".to_utf8())))
+			.concat(box(c("wrt"), data(1, "Writer".to_utf8())))
+			.concat(box(c("day"), data(1, "2009-03-30T07:00:00Z".to_utf8())))
+			.concat(box("trkn".to_utf8(), data(0, [0, 0, 0, 3, 0, 12, 0, 0])))
+			.concat(box("disk".to_utf8(), data(0, [0, 0, 0, 1, 0, 2])))
+			.concat(box("tmpo".to_utf8(), data(21, [0, 120])))
+			.concat(box("cpil".to_utf8(), data(21, [1])))
+			.concat(box("gnre".to_utf8(), data(0, [0, 18])))
+			.concat(box(c("cmt"), data(1, "a note".to_utf8())))
+			.concat(box(c("lyr"), data(1, "la la".to_utf8())))
+			.concat(box("covr".to_utf8(), data(13, [0xFF, 0xD8, 1, 2]).concat(data(14, [0x89, 0x50, 0x4E, 0x47]))))
+			.concat(box("----".to_utf8(), box("mean".to_utf8(), [0, 0, 0, 0].concat("com.apple.iTunes".to_utf8())).concat(box("name".to_utf8(), [0, 0, 0, 0].concat("iTunNORM".to_utf8()))).concat(data(1, " 0000".to_utf8()))))
+	t = Mp4.read(moov_with(items))
+	k = t.clean
+	t.kind == Mp4
+		and t.warnings == []
+		and t.flags == []
+		and t.frames.len() == 17
+		and k.title == Known("Sample Title")
+		and k.artist == Known("Some Band")
+		and k.album_artist == Known("Various")
+		and k.album == Known("Record")
+		and k.grouping == Known("Set")
+		and k.composer == Known("Writer")
+		and k.date == Known("2009-03-30T07:00:00Z")
+		and Model.year(k) == Known(2009)
+		and k.track.number == Known(3)
+		and k.track.total == Known(12)
+		and k.disc.number == Known(1)
+		and k.disc.total == Known(2)
+		and k.bpm == Known("120")
+		and k.compilation == Known(True)
+		and k.genres == ["Rock"]
+		and k.comment == Known("a note")
+		and k.lyrics
+		and k.pictures == 2
+}
+
+# Frame bodies: text, a numeric genre with its name, a cover's format and size,
+# a free-form key.
+expect {
+	items =
+		box(c("nam"), data(1, "T".to_utf8()))
+			.concat(box("gnre".to_utf8(), data(0, [0, 18])))
+			.concat(box("covr".to_utf8(), data(14, [0x89, 0x50, 0x4E, 0x47, 9])))
+			.concat(box("----".to_utf8(), box("mean".to_utf8(), [0, 0, 0, 0].concat("com.apple.iTunes".to_utf8())).concat(box("name".to_utf8(), [0, 0, 0, 0].concat("initialkey".to_utf8()))).concat(data(1, "Am".to_utf8()))))
+	t = Mp4.read(moov_with(items))
+	bodies = t.frames.map(|f| f.body)
+	ids = t.frames.map(|f| f.id)
+	ids == ["\u(a9)nam", "gnre", "covr", "----"]
+		and bodies.get(0) == Ok(Text(["T"]))
+		and bodies.get(1) == Ok(Text(["18 Rock"]))
+		and bodies.get(2) == Ok(Picture({ mime: "image/png", kind: 3, desc: "", size: 5, data: [0x89, 0x50, 0x4E, 0x47, 9] }))
+		and bodies.get(3) == Ok(UserText({ desc: "com.apple.iTunes:initialkey", values: ["Am"] }))
+		and t.clean.key == Known("Am")
+		and (t.frames.get(2) ?? { id: "", size: 0, flags: [], warnings: [], body: Unknown({ preview: "" }) }).flags == ["png"]
+}
+
+# QuickTime-style meta, with no version and flags before hdlr.
+expect {
+	hdlr = box("hdlr".to_utf8(), List.repeat(0, 25))
+	meta = box("meta".to_utf8(), hdlr.concat(box("ilst".to_utf8(), box(c("nam"), data(1, "Q".to_utf8())))))
+	moov = box("moov".to_utf8(), box("udta".to_utf8(), meta))
+	t = Mp4.read(moov)
+	t.flags == ["quicktime-meta"] and t.clean.title == Known("Q") and t.warnings == []
+}
+
+# Census cases: an item with no data box but a box of its own, several data boxes in one item, text
+# padded with NULs, trkn of odd length, disk as text, gnre past the table.
+expect {
+	items =
+		box("NITR".to_utf8(), box("NTKB".to_utf8(), [1, 2]))
+			.concat(box("tmpo".to_utf8(), data(21, [0, 90]).concat(data(21, [0, 91]))))
+			.concat(box(c("nam"), data(1, "Padded".to_utf8().concat([0, 0, 0]))))
+			.concat(box("trkn".to_utf8(), data(0, [0, 0, 0, 5])))
+			.concat(box("disk".to_utf8(), data(1, "2/3".to_utf8())))
+			.concat(box("gnre".to_utf8(), data(0, [0, 250])))
+	t = Mp4.read(moov_with(items))
+	w = t.frames.map(|f| f.warnings)
+	k = t.clean
+	t.frames.len() == 6
+		and w.get(0) == Ok(["item holds no data box"])
+		and t.frames.map(|f| f.body).get(0) == Ok(Unknown({ preview: "NTKB (10 bytes)" }))
+		and w.get(1) == Ok(["item holds 2 data boxes"])
+		and w.get(2) == Ok(["text holds NUL bytes, cut"])
+		and w.get(3) == Ok(["trkn data is 4 bytes, not 8"])
+		and k.title == Known("Padded")
+		and k.bpm == Known("90")
+		and k.track.number == Known(5)
+		and k.track.total == Missing
+		and k.disc.number == Known(2)
+		and k.disc.total == Known(3)
+		and k.genres == ["Unknown (250)"]
+}
+
+# A broken item size ends the ilst with a warning; items before it are kept.
+expect {
+	good = box(c("nam"), data(1, "Kept".to_utf8()))
+	broken = be32_bytes(5000).concat(c("ART")).concat([0, 0, 0, 0])
+	t = Mp4.read(moov_with(good.concat(broken)))
+	t.clean.title == Known("Kept") and t.clean.artist == Missing and t.warnings.len() == 1
+}
+
+# Signed integers, a 64-bit box size, and a moov with no udta.
+expect Mp4.integer([0xFF, 0xFE], True) == Num({ neg: True, mag: 2 })
+expect Mp4.integer([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF], True) == Num({ neg: True, mag: 1 })
+expect Mp4.integer([0xFF], False) == Num({ neg: False, mag: 255 })
+expect {
+	b = [0, 0, 0, 1].concat("free".to_utf8()).concat([0, 0, 0, 0, 0, 0, 0, 20]).concat([7, 7, 7, 7])
+	Mp4.boxes(b, 0, b.len(), "test").boxes == [{ kind: "free", start: 0, body: 16, end: 20 }]
+}
+expect Mp4.read(box("moov".to_utf8(), box("mvhd".to_utf8(), []))).warnings == ["no udta box: the file holds no iTunes tags"]
+expect Mp4.read([]).frames == []
+expect Mp4.read(box("moov".to_utf8(), [0xFF, 0xFF])).warnings != []
+
+# Text that is all NULs reads as empty, and each cover carries its own format.
+expect {
+	items =
+		box("gspu".to_utf8(), data(1, [0, 0, 0]))
+			.concat(box("covr".to_utf8(), data(13, [0xFF, 0xD8]).concat(data(14, [0x89, 0x50, 0x4E, 0x47]))))
+	t = Mp4.read(moov_with(items))
+	t.frames.map(|f| f.flags) == [["utf-8"], ["jpeg"], ["png"]]
+		and t.frames.map(|f| f.body).get(0) == Ok(Text([""]))
+}

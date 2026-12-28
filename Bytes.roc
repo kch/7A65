@@ -6,6 +6,10 @@ Bytes :: [].{
 	byte : List(U8), U64 -> U8
 	byte = |b, i| b.get(i) ?? 0
 
+	## A 16-bit big-endian number at `i`.
+	be16 : List(U8), U64 -> U64
+	be16 = |b, i| Bytes.byte(b, i).to_u64() * 256 + Bytes.byte(b, i + 1).to_u64()
+
 	## A 24-bit big-endian number at `i`.
 	be24 : List(U8), U64 -> U64
 	be24 = |b, i| [0, 1, 2].fold(0, |acc, k| acc * 256 + Bytes.byte(b, i + k).to_u64())
@@ -13,6 +17,10 @@ Bytes :: [].{
 	## A 32-bit big-endian number at `i`.
 	be32 : List(U8), U64 -> U64
 	be32 = |b, i| [0, 1, 2, 3].fold(0, |acc, k| acc * 256 + Bytes.byte(b, i + k).to_u64())
+
+	## A 64-bit big-endian number at `i`.
+	be64 : List(U8), U64 -> U64
+	be64 = |b, i| [0, 1, 2, 3, 4, 5, 6, 7].fold(0, |acc, k| U64.shl_wrap(acc, 8) + Bytes.byte(b, i + k).to_u64())
 
 	## A 32-bit little-endian number at `i`.
 	le32 : List(U8), U64 -> U64

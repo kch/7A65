@@ -12,6 +12,7 @@ import Flac
 import JsonOut
 import Lyrics3
 import Model
+import Mp4
 import Names
 
 Id3 :: [].{
@@ -51,6 +52,7 @@ Id3 :: [].{
 		[0x41, 0x50, 0x45, 0x54, 0x41, 0x47, 0x45, 0x58, ..] => Ape.read(bytes)
 		[0x4C, 0x59, 0x52, 0x49, 0x43, 0x53, 0x42, 0x45, 0x47, 0x49, 0x4E, ..] => Lyrics3.read(bytes)
 		[0x66, 0x4C, 0x61, 0x43, ..] => Flac.read(bytes)
+		[_, _, _, _, 0x6D, 0x6F, 0x6F, 0x76, ..] => Mp4.read(bytes)
 		_ => {
 			kind: Unknown,
 			size: bytes.len(),
@@ -780,6 +782,7 @@ Id3 :: [].{
 		Ape(_) => "ape"
 		Lyrics3(_) => "lyrics3"
 		Flac => "flac"
+		Mp4 => "mp4"
 		Unknown => "unknown"
 	}
 
@@ -792,6 +795,7 @@ Id3 :: [].{
 		Ape({ version }) => version.to_str()
 		Lyrics3({ version }) => version.to_str()
 		Flac => ""
+		Mp4 => ""
 		Unknown => ""
 	}
 
