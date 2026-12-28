@@ -34,7 +34,11 @@ func render(w io.Writer, r FileResult, color bool) {
 		return
 	}
 	if a := r.Audio; a != nil {
-		fmt.Fprintf(w, "  %saudio%s %s %s(%s)%s\n", p.cyan, p.reset, clean(audioLine(*a)), p.dim, clean(audioSource(*a)), p.reset)
+		source := ""
+		if s := audioSource(*a); s != "" {
+			source = fmt.Sprintf(" %s(%s)%s", p.dim, clean(s), p.reset)
+		}
+		fmt.Fprintf(w, "  %saudio%s %s%s\n", p.cyan, p.reset, clean(audioLine(*a)), source)
 	}
 	if len(r.Tags) == 0 {
 		fmt.Fprintf(w, "  %sno tags%s\n", p.dim, p.reset)

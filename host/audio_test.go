@@ -112,6 +112,19 @@ func TestJoinedAudio(t *testing.T) {
 	if line := audioLine(*d); line != "MP3 128 kbps · 44.1 kHz stereo · 0:13.1 · 2 streams" {
 		t.Errorf("deep line %q", line)
 	}
+	// The full view gives where the numbers come from when the streams
+	// agree, and nothing when they don't.
+	mixed := writeFile(t, "mixed.mp3", v23Tag(frame23("TIT2", text("One"))), stream(300), v23Tag(frame23("TIT2", text("Two"))), bytes.Repeat(mpegFrame(nil), 200))
+	for file, want := range map[string]string{
+		path:  "  audio MP3 128 kbps · 44.1 kHz stereo · 0:13.1 · 2 streams (counted by its info frame)\n",
+		mixed: "  audio MP3 128 kbps · 44.1 kHz stereo · 0:13.1 · 2 streams\n",
+	} {
+		out.Reset()
+		run([]string{"--text", "--deep", file}, &out, &errs, false)
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("full view:\n%s", out.String())
+		}
+	}
 }
 
 // Audio past what its info frame counts, with no tag between: estimated

@@ -293,8 +293,18 @@ func audioLine(a Audio) string {
 
 // audioSource says where the full view's audio numbers come from, with the
 // encoder when one is named, and the length an info frame counts when the
-// audio runs past it.
+// audio runs past it. Joined streams give where their numbers come from
+// when they all agree, else nothing.
 func audioSource(a Audio) string {
+	if len(a.Streams) > 0 {
+		first := audioSource(a.Streams[0])
+		for _, s := range a.Streams[1:] {
+			if audioSource(s) != first {
+				return ""
+			}
+		}
+		return first
+	}
 	how := map[string]string{
 		"xing":       "counted by its info frame",
 		"counted":    "counted frame by frame",
