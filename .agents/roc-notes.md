@@ -8,8 +8,11 @@ or running it.
 - A type module exposes one type: `Model :: [].{ ... }`. Aliases declared
   inside its block are public and used from other modules as `Model.Tag`.
   That is how one file holds a family of shared types.
-- Use plain aliases (`:`) for unions shared across modules. A nominal union
-  (`:=`) never unifies with plain tags built in another module.
+- Use plain aliases (`:`) for unions shared across modules. Bare tags do
+  fit a nominal union (`:=`) from another module, when built or matched
+  where the nominal type is expected, but a value already typed as a
+  plain union never becomes the nominal type ("A plain tag union is never
+  the same as a nominal type"), so mixing the two breaks at the seams.
 - Bare tags match across modules: a module can build `Known(x)` or
   `Id3v2({ major, revision })` and another can match on them.
 - Import cycles are rejected. Shared code goes in modules every parser
@@ -63,7 +66,8 @@ or running it.
 - A lambda can read a `var` but not reassign it, and sees its value from
   when the lambda was made. Roc 0.2.0 forbids closures capturing a `var` at
   all: pass the value in or fold instead.
-- Tag and type names: no underscores. Type variables may be descriptive
+- Tag and type names: no underscores, by convention (the compiler accepts
+  them without a warning). Type variables may be descriptive
   (`elem`, `state`); `_elem` or `_` for one that needn't match another.
 - Top-level constants are computed at compile time, so lookup tables cost
   nothing at run time.
@@ -77,7 +81,8 @@ or running it.
   `for f in frames.keep_if(|f| ids.contains(f.id)) { ... }`.
 - A match arm can return: `match f { X(v) if cond => return Found(v), _ => {} }`.
 - Inside a lambda (`map`, `fold` callbacks) `return` leaves only the lambda:
-  `xs.map(|x| { if x == 2 return 100; x })` gives `[1, 100, 3]`. Use a `for`
+  `xs.map(|x| {` / `if x == 2 return 100` / `x })` (one statement per
+  line; `;` is a syntax error) gives `[1, 100, 3]`. Use a `for`
   loop to leave the function.
 - Braces in a branch are needed only for several statements or a `$var`
   reassignment.
@@ -114,8 +119,11 @@ or running it.
   invariant rules out overflow where they add.
 - `roc check` exits 2 on warnings alone (1 on errors), so `build.sh`, under
   `set -e`, treats a warning as a failure.
-- `roc test ... | tail -1` can show a blank line and hide a compile error
-  printed earlier; check the exit code or grep for passed, failed, error.
+- Don't read a result from its last line: `roc check ... | tail -1` shows
+  a blank line, and `roc test` ends with "Compilation failed with N error."
+  on a compile error, while its summary can say "0 compiler errors" for a
+  type error and still exit 1. Check the exit code, or grep for passed,
+  failed, error.
 
 ## Checks
 
@@ -127,8 +135,8 @@ claim gets its check there. Not checked:
 - Here: that there are no range or refinement types (an absence); what
   Roc 0.2.0 forbids; under "Building with Go", the archive, Go's build
   cache, `roc glue` and a crash ending the process, which the build and
-  the Go tests rely on but nothing checks alone, and `tail -1` showing a
-  blank line; the editing advice under "Tests".
+  the Go tests rely on but nothing checks alone, and the last lines `roc
+  check` and `roc test` print; the editing advice under "Tests".
 - `roc-style.md`: the counts and citations from Richard Feldman's code,
   which describe his code, not the language.
 - `roc-go-interop.md`: all of it, measured on a spike outside this
