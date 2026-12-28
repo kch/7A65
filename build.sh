@@ -16,5 +16,8 @@ esac
 mkdir -p "lib/$target"
 roc build app.roc --output="$PWD/lib/$target/libapp.a"
 cd host
+# Go's build cache doesn't see the Roc archive change, so a generated file
+# carrying its hash makes Go relink when it does.
+printf 'package main\n\nconst rocArchive = "%s"\n' "$(shasum -a 256 "../lib/$target/libapp.a" | cut -c1-16)" > roc_archive.go
 go build -o ../id3 .
 go test ./...

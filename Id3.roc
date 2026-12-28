@@ -15,6 +15,28 @@ Id3 :: [].{
 	parse : List(U8) -> Str
 	parse = |bytes| Id3.to_json(Id3.read(bytes))
 
+	## The image bytes of the region's front cover, or of its first picture
+	## when none is marked front cover; empty when it holds no picture.
+	cover : List(U8) -> List(U8)
+	cover = |bytes| {
+		var $front = []
+		var $first = []
+		for f in Id3.read(bytes).frames {
+			match f.body {
+				Picture(p) => {
+					if p.kind == 3 and $front.is_empty() {
+						$front = p.data
+					} else {}
+					if $first.is_empty() {
+						$first = p.data
+					} else {}
+				}
+				_ => {}
+			}
+		}
+		if ($front.is_empty()) $first else $front
+	}
+
 	## The typed tag for one tag region.
 	read : List(U8) -> Tag
 	read = |bytes| match bytes {
@@ -282,7 +304,7 @@ Id3 :: [].{
 			# ID3v2.2 pictures name the format in 3 bytes instead of a MIME type.
 			format = Id3.latin1(d.sublist({ start: 1, len: 3 }))
 			desc = Id3.take_term(d, 5, enc)
-			Picture({ mime: format, kind: Id3.byte(d, 4), desc: Id3.decode(desc.value, enc), size: Id3.sat_sub(d.len(), desc.next) })
+			Picture({ mime: format, kind: Id3.byte(d, 4), desc: Id3.decode(desc.value, enc), size: Id3.sat_sub(d.len(), desc.next), data: d.drop_first(desc.next) })
 		} else if id == "TXXX" {
 			desc = Id3.take_term(d, 1, enc)
 			UserText({ desc: Id3.decode(desc.value, enc), values: Id3.text_values(d.drop_first(desc.next), enc) })
@@ -297,7 +319,7 @@ Id3 :: [].{
 		} else if id == "APIC" {
 			mime = Id3.take_term(d, 1, 0)
 			desc = Id3.take_term(d, mime.next + 1, enc)
-			Picture({ mime: Id3.latin1(mime.value), kind: Id3.byte(d, mime.next), desc: Id3.decode(desc.value, enc), size: Id3.sat_sub(d.len(), desc.next) })
+			Picture({ mime: Id3.latin1(mime.value), kind: Id3.byte(d, mime.next), desc: Id3.decode(desc.value, enc), size: Id3.sat_sub(d.len(), desc.next), data: d.drop_first(desc.next) })
 		} else if id == "WXXX" {
 			desc = Id3.take_term(d, 1, enc)
 			url = Id3.take_term(d, desc.next, 0)
@@ -436,6 +458,10 @@ Id3 :: [].{
 		compilation: Missing,
 		rating: Missing,
 		stars: Missing,
+		composer: Missing,
+		grouping: Missing,
+		pictures: 0,
+		lyrics: False,
 	}
 
 	clean_v2 : List(Frame) -> Clean
@@ -472,6 +498,16 @@ Id3 :: [].{
 				Known(r) => Known(Id3.stars(r))
 				Missing => Missing
 			},
+			composer: text(["TCOM", "TCM"]),
+			grouping: text(["TIT1", "TT1"]),
+			pictures: frames.keep_if(|f| match f.body {
+				Picture(_) => True
+				_ => False
+			}).len(),
+			lyrics: frames.any(|f| match f.body {
+				Lyrics(n) => n.text.trim() != ""
+				_ => False
+			}),
 		}
 	}
 
@@ -891,6 +927,10 @@ Id3 :: [].{
 					Missing => []
 				},
 			)
+			.concat(s("composer", c.composer))
+			.concat(s("grouping", c.grouping))
+			.concat(if (c.pictures == 0) [] else [("pictures", JsonOut.num(c.pictures))])
+			.concat(if (c.lyrics) [("lyrics", JsonOut.bool(True))] else [])
 		JsonOut.obj(pairs)
 	}
 }
@@ -916,7 +956,7 @@ Body : [
 	UserText({ desc : Str, values : List(Str) }),
 	Comment(Note),
 	Lyrics(Note),
-	Picture({ mime : Str, kind : U8, desc : Str, size : U64 }),
+	Picture({ mime : Str, kind : U8, desc : Str, size : U64, data : List(U8) }),
 	Url(Str),
 	UserUrl({ desc : Str, url : Str }),
 	Popularimeter({ email : Str, rating : U8, count : U64 }),
@@ -946,6 +986,10 @@ Clean : {
 	compilation : Opt(Bool),
 	rating : Opt(U8),
 	stars : Opt(U8),
+	composer : Opt(Str),
+	grouping : Opt(Str),
+	pictures : U64,
+	lyrics : Bool,
 }
 
 # Tests. Fixtures are built here from synthetic text.
@@ -1000,7 +1044,8 @@ expect {
 		and c.year == Known(1999)
 		and c.rating == Known(196)
 		and c.stars == Known(4)
-		and (t.frames.get(9) ?? { id: "", size: 0, flags: [], warnings: [], body: Encrypted }).body == Picture({ mime: "image/png", kind: 3, desc: "front", size: 4 })
+		and (t.frames.get(9) ?? { id: "", size: 0, flags: [], warnings: [], body: Encrypted }).body == Picture({ mime: "image/png", kind: 3, desc: "front", size: 4, data: [1, 2, 3, 4] })
+		and t.clean.pictures == 1
 }
 
 # ID3v2.4: syncsafe frame sizes, UTF-8 multi-values, a per-frame unsynchronized
@@ -1040,7 +1085,8 @@ expect {
 	t.version == "2.2.0"
 		and t.clean.title == Known("Old Title")
 		and t.clean.artist == Known("Old Artist")
-		and pic.body == Picture({ mime: "JPG", kind: 3, desc: "", size: 2 })
+		and pic.body == Picture({ mime: "JPG", kind: 3, desc: "", size: 2, data: [9, 9] })
+		and Id3.cover(tag) == [9, 9]
 }
 
 # ID3v1.1 with a track number and a genre.

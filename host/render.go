@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
+	"image"
 	"io"
 	"strconv"
 	"strings"
@@ -183,4 +185,107 @@ func bytesText(n uint64) string {
 		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
 	}
 	return fmt.Sprintf("%d B", n)
+}
+
+// renderBrief writes what iTunes would show for a file: the fields of its
+// main tag (the first ID3v2 tag, else the first tag of any kind), then one
+// line naming every tag present. With cover set, the cover art takes a fixed
+// coverCols by coverRows cells to the left, as kitty graphics or half blocks.
+func renderBrief(w io.Writer, r FileResult, color, cover, kitty bool) {
+	p := newPalette(color)
+	var lines []string
+	lines = append(lines, fmt.Sprintf("%s%s%s %s%s%s", p.bold, clean(r.Path), p.reset, p.dim, bytesText(uint64(r.Size)), p.reset))
+	if r.Error != "" {
+		lines = append(lines, fmt.Sprintf("%serror: %s%s", p.red, clean(r.Error), p.reset))
+	} else if len(r.Tags) == 0 {
+		lines = append(lines, fmt.Sprintf("%sno tags%s", p.dim, p.reset))
+	} else {
+		main := r.Tags[0]
+		for _, t := range r.Tags {
+			if t.Kind == "id3v2" {
+				main = t
+				break
+			}
+		}
+		field := func(label, value string) {
+			if value != "" {
+				lines = append(lines, fmt.Sprintf("%s%-13s%s %s", p.dim, label, p.reset, clean(value)))
+			}
+		}
+		of := func(n, total *uint64) string {
+			switch {
+			case n != nil && total != nil:
+				return fmt.Sprintf("%d of %d", *n, *total)
+			case n != nil:
+				return strconv.FormatUint(*n, 10)
+			}
+			return ""
+		}
+		c := main.Clean
+		field("Name", str(c.Title))
+		field("Artist", str(c.Artist))
+		field("Album Artist", str(c.AlbumArtist))
+		field("Album", str(c.Album))
+		field("Grouping", str(c.Grouping))
+		field("Composer", str(c.Composer))
+		field("Genre", strings.Join(c.Genres, ", "))
+		if c.Year != nil {
+			field("Year", strconv.FormatUint(*c.Year, 10))
+		}
+		field("Track", of(c.Track, c.TrackTotal))
+		field("Disc", of(c.Disc, c.DiscTotal))
+		if c.Compilation != nil && *c.Compilation {
+			field("Compilation", "yes")
+		}
+		field("BPM", str(c.BPM))
+		field("Comments", str(c.Comment))
+		if c.Stars != nil {
+			field("Rating", strings.Repeat("★", int(*c.Stars))+strings.Repeat("☆", 5-int(*c.Stars)))
+		}
+		if c.Pictures > 0 {
+			field("Artwork", map[bool]string{true: "1 picture", false: fmt.Sprintf("%d pictures", c.Pictures)}[c.Pictures == 1])
+		}
+		if c.Lyrics {
+			field("Lyrics", "yes")
+		}
+		var names []string
+		for _, t := range r.Tags {
+			names = append(names, tagName(t))
+		}
+		lines = append(lines, fmt.Sprintf("%s%s%s", p.dim, strings.Join(names, ", "), p.reset))
+	}
+	if !cover {
+		for _, l := range lines {
+			fmt.Fprintln(w, l)
+		}
+		return
+	}
+	for len(lines) < coverRows {
+		lines = append(lines, "")
+	}
+	pad := strings.Repeat(" ", coverCols)
+	left := make([]string, len(lines))
+	for i := range left {
+		left[i] = pad
+	}
+	if img, _, err := image.Decode(bytes.NewReader(r.Cover)); err == nil {
+		if kitty {
+			if esc, err := kittyCover(r.Cover, img); err == nil {
+				left[0] = esc + pad
+			}
+		} else {
+			copy(left, blockCover(img))
+		}
+	}
+	for i, l := range lines {
+		fmt.Fprintf(w, "%s  %s\n", left[i], l)
+	}
+}
+
+// tagName is a tag's kind and version, as "ID3v2.4.0" or "ID3v1.1".
+func tagName(t Tag) string {
+	if t.Kind == "unknown" {
+		return "unknown region"
+	}
+	return map[string]string{"id3v2": "ID3v", "id3v1": "ID3v", "id3v1-enhanced": "Enhanced "}[t.Kind] + t.Version
 }

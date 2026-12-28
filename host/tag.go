@@ -15,6 +15,7 @@ type FileResult struct {
 	Tags  []Tag    `json:"tags"`
 	Notes []string `json:"notes,omitempty"`
 	Error string   `json:"error,omitempty"`
+	Cover []byte   `json:"-"` // the first ID3v2 cover image, read only when asked for
 }
 
 // Tag is one tag as the Roc parser describes it.
@@ -50,6 +51,10 @@ type Clean struct {
 	Compilation *bool    `json:"compilation"`
 	Rating      *uint64  `json:"rating"`
 	Stars       *uint64  `json:"stars"`
+	Composer    *string  `json:"composer"`
+	Grouping    *string  `json:"grouping"`
+	Pictures    uint64   `json:"pictures"`
+	Lyrics      bool     `json:"lyrics"`
 }
 
 // Frame is one frame of an ID3v2 tag, or one field of an ID3v1 tag. Which

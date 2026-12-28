@@ -26,5 +26,19 @@ func parseRegion(region []byte) []byte {
 	return C.GoBytes(unsafe.Pointer(p), C.int(n))
 }
 
+// coverOf asks Roc for one tag region's cover image; nil when it has none.
+func coverOf(region []byte) []byte {
+	if len(region) == 0 {
+		return nil
+	}
+	var n C.size_t
+	p := C.id3_cover((*C.uint8_t)(unsafe.Pointer(&region[0])), C.size_t(len(region)), &n)
+	defer C.free(unsafe.Pointer(p))
+	if n == 0 {
+		return nil
+	}
+	return C.GoBytes(unsafe.Pointer(p), C.int(n))
+}
+
 // liveAllocs counts Roc allocations not yet released, for leak checks.
 func liveAllocs() int64 { return int64(C.id3_live_allocs) }

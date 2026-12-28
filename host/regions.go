@@ -150,7 +150,11 @@ func syncsafeOK(b []byte) bool {
 }
 
 // readFile finds and parses every tag in one file.
-func readFile(path string) FileResult {
+func readFile(path string) FileResult { return readFileWith(path, false) }
+
+// readFileWith reads every tag in a file, and also the first ID3v2 cover image
+// when cover is set.
+func readFileWith(path string, cover bool) FileResult {
 	res := FileResult{Path: path, Tags: []Tag{}}
 	f, err := os.Open(path)
 	if err != nil {
@@ -181,6 +185,9 @@ func readFile(path string) FileResult {
 			return res
 		}
 		res.Tags = append(res.Tags, t)
+		if cover && res.Cover == nil && t.Kind == "id3v2" && t.Clean.Pictures > 0 {
+			res.Cover = coverOf(r.Bytes)
+		}
 	}
 	return res
 }

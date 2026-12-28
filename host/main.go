@@ -9,7 +9,7 @@ import (
 	"os"
 )
 
-const usage = `usage: id3 [--json | --color] FILE...
+const usage = `usage: id3 [--json | --color] [--brief [--cover]] FILE...
 
 Prints every ID3 tag in each FILE: stacked ID3v2 tags at the start, an
 appended ID3v2.4 tag, ID3v1 and Enhanced TAG at the end. For each tag it
@@ -21,6 +21,8 @@ one object per file, one per line.
 
   --json    JSON even on a terminal
   --color   colored text even when piped
+  --brief   only what iTunes shows, from the main tag, all decoded
+  --cover   with --brief, the cover art at a fixed size left of the text
   -h        this help
 `
 
@@ -32,6 +34,7 @@ func main() {
 // was read, 1 when any could not be, 2 for bad usage.
 func run(args []string, stdout, stderr io.Writer, terminal bool) int {
 	text := terminal
+	brief, cover := false, false
 	var files []string
 	for i, a := range args {
 		switch a {
@@ -42,6 +45,10 @@ func run(args []string, stdout, stderr io.Writer, terminal bool) int {
 			text = false
 		case "--color":
 			text = true
+		case "--brief":
+			brief = true
+		case "--cover":
+			cover = true
 		case "--":
 			files = append(files, args[i+1:]...)
 		default:
@@ -64,7 +71,7 @@ func run(args []string, stdout, stderr io.Writer, terminal bool) int {
 	enc := json.NewEncoder(stdout)
 	enc.SetEscapeHTML(false)
 	for i, path := range files {
-		r := readFile(path)
+		r := readFileWith(path, text && brief && cover)
 		if r.Error != "" {
 			status = 1
 		}
@@ -72,7 +79,11 @@ func run(args []string, stdout, stderr io.Writer, terminal bool) int {
 			if i > 0 {
 				fmt.Fprintln(stdout)
 			}
-			render(stdout, r, true)
+			if brief {
+				renderBrief(stdout, r, true, cover, kittyTerminal(os.Getenv))
+			} else {
+				render(stdout, r, true)
+			}
 		} else if err := enc.Encode(r); err != nil {
 			fmt.Fprintf(stderr, "id3: %v\n", err)
 			return 1

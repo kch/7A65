@@ -93,3 +93,21 @@ uint8_t *id3_parse(const uint8_t *bytes, size_t len, size_t *out_len) {
     *out_len = n;
     return out;
 }
+
+// Releases a List(U8): one refcount word before the data, or, for a slice,
+// before the allocation the slice points into.
+static void u8_list_decref(RocList l) {
+    uint8_t *p = (l.capacity_or_alloc_ptr & 1) ? (uint8_t *)(l.capacity_or_alloc_ptr & ~(size_t)1) : l.elements;
+    if (p) rc_release(p, sizeof(size_t), sizeof(size_t));
+}
+
+uint8_t *id3_cover(const uint8_t *bytes, size_t len, size_t *out_len) {
+    RocList l = roc_cover(u8_list(bytes, len)); // Roc owns the input list from here
+    size_t n = l.length;
+    uint8_t *out = malloc(n ? n : 1);
+    if (!out) { fputs("id3_cover: out of memory\n", stderr); exit(1); }
+    if (n) memcpy(out, l.elements, n);
+    u8_list_decref(l);
+    *out_len = n;
+    return out;
+}
