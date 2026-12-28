@@ -19,13 +19,11 @@ Lyrics3 :: [].{
 		# Used only when v2 holds (26 bytes or more); sat_sub keeps a shorter region from underflowing.
 		size_field = bytes.sublist({ start: Bytes.sat_sub(n, 15), len: 6 })
 		fields = Lyrics3.read_fields(bytes.sublist({ start: 11, len: Bytes.sat_sub(end, 11) }))
-		size_warning =
-			if (!v2)
-				["no LYRICS200 or LYRICSEND at the end"]
-			else if (Lyrics3.digits(size_field) != Ok(end))
-				["tag says ${Lyrics3.size_text(size_field)} bytes, region holds ${end.to_str()}"]
-			else
-				[]
+		size_warning = match (v2, Lyrics3.digits(size_field)) {
+			(False, _) => ["no LYRICS200 or LYRICSEND at the end"]
+			(_, Ok(declared)) if declared == end => []
+			_ => ["tag says ${Lyrics3.size_text(size_field)} bytes, region holds ${end.to_str()}"]
+		}
 		{
 			kind: Lyrics3(V2),
 			size: n,
