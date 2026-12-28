@@ -180,7 +180,7 @@ Audio :: [].{
 	## The audio bytes a stream covers.
 	stream_bytes : Model.MpegStream -> U64
 	stream_bytes = |s| match s.length {
-		Counted({ bytes, .. }) | Sized({ bytes, .. }) | Walked({ bytes, .. }) | PastInfo({ bytes, .. }) | WalkedPastInfo({ walk: { bytes, .. }, .. }) => bytes
+		Counted({ bytes, .. }) | Sized({ bytes, .. }) | Walked({ bytes, .. }) | Miscounted({ bytes, .. }) | WalkedMiscounted({ walk: { bytes, .. }, .. }) => bytes
 	}
 
 	## Where an MPEG stream's numbers come from: its info frame, its frames
@@ -192,25 +192,29 @@ Audio :: [].{
 	stream_pairs = |s| {
 		h = s.header
 		frames = match s.length {
-			Counted({ frames: n, .. }) | Walked({ frames: n, .. }) | WalkedPastInfo({ walk: { frames: n, .. }, .. }) => Known(n)
+			Counted({ frames: n, .. }) | Walked({ frames: n, .. }) | WalkedMiscounted({ walk: { frames: n, .. }, .. }) => Known(n)
 			_ => Missing
 		}
 		how = match s.length {
 			Counted(_) => "xing"
-			Walked(_) | WalkedPastInfo(_) => "counted"
+			Walked(_) | WalkedMiscounted(_) => "counted"
 			_ => "estimate"
 		}
-		info_frame = match Mpeg.past_info(s) {
-			Known({ claim, past }) => {
+		info_frame = match Mpeg.miscount(s) {
+			Known({ claim, off }) => {
+				by = match off {
+					Past(n) => ("bytes_past", JsonOut.num(n))
+					Short(n) => ("bytes_short", JsonOut.num(n))
+				}
 				counts = [("frames", JsonOut.num(claim.frames)), ("bytes", JsonOut.num(claim.bytes))]
 					.concat(Audio.known_num("duration_ms", Audio.millis(Mpeg.claimed(h, claim))))
-					.concat([("bytes_past", JsonOut.num(past))])
+					.append(by)
 				[("info_frame", JsonOut.obj(counts))]
 			}
 			Missing => []
 		}
 		besides = match s.length {
-			Walked({ skipped, tail, .. }) | WalkedPastInfo({ walk: { skipped, tail, .. }, .. }) => Audio.not_frames(skipped, tail)
+			Walked({ skipped, tail, .. }) | WalkedMiscounted({ walk: { skipped, tail, .. }, .. }) => Audio.not_frames(skipped, tail)
 			_ => []
 		}
 		[

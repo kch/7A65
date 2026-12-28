@@ -36,13 +36,15 @@ type Audio struct {
 }
 
 // InfoFrame is what an MPEG stream's info frame counts when the audio runs
-// clearly past it: frames and bytes, the length they make, and the bytes
-// of audio past them.
+// clearly past it or ends clearly short of it: frames and bytes, the
+// length they make, and the bytes of audio past them or short of them,
+// one of which is 0.
 type InfoFrame struct {
 	Frames     uint64  `json:"frames"`
 	Bytes      uint64  `json:"bytes"`
 	DurationMS *uint64 `json:"duration_ms"`
 	BytesPast  uint64  `json:"bytes_past"`
+	BytesShort uint64  `json:"bytes_short"`
 }
 
 // MarshalJSON writes the reader's own JSON.
@@ -341,8 +343,9 @@ func lengthText(ms uint64) string {
 }
 
 // audioNotes says when a stream's audio runs clearly past what its info
-// frame counts, which a joined file does: by how many bytes and about how
-// long, and the length the info frame counts.
+// frame counts, which a joined file does, or ends clearly short of it, as
+// a cut download does: by how many bytes and about how long, and the
+// length the info frame counts.
 func audioNotes(a *Audio) []string {
 	if a == nil {
 		return nil
@@ -350,25 +353,33 @@ func audioNotes(a *Audio) []string {
 	var out []string
 	for _, s := range append([]Audio{*a}, a.Streams...) {
 		if s.InfoFrame != nil {
-			out = append(out, pastInfoText(s))
+			out = append(out, miscountText(s))
 		}
 	}
 	return out
 }
 
-// pastInfoText says how far a stream's audio runs past its info frame's
-// count: the stream's length less the info frame's is the time past it.
-func pastInfoText(s Audio) string {
+// miscountText says how far a stream's audio runs past its info frame's
+// count or ends short of it: the difference between the stream's length
+// and the info frame's is the time.
+func miscountText(s Audio) string {
 	info := s.InfoFrame
-	past := bytesText(info.BytesPast)
-	if s.DurationMS != nil && info.DurationMS != nil && *s.DurationMS > *info.DurationMS {
-		past += " (about " + roughLength(*s.DurationMS-*info.DurationMS) + ")"
-	}
 	counts := ""
 	if info.DurationMS != nil {
 		counts = " (" + lengthText(*info.DurationMS) + ")"
 	}
-	return "audio runs " + past + " past what its info frame counts" + counts + ", maybe a joined file"
+	// about is the time between the two lengths when the bytes and the
+	// lengths agree on which is longer.
+	about := func(longer, shorter *uint64) string {
+		if longer == nil || shorter == nil || *longer <= *shorter {
+			return ""
+		}
+		return " (about " + roughLength(*longer-*shorter) + ")"
+	}
+	if info.BytesShort > 0 {
+		return "audio ends " + bytesText(info.BytesShort) + about(info.DurationMS, s.DurationMS) + " short of what its info frame counts" + counts + ", maybe a cut download"
+	}
+	return "audio runs " + bytesText(info.BytesPast) + about(s.DurationMS, info.DurationMS) + " past what its info frame counts" + counts + ", maybe a joined file"
 }
 
 // roughLength is a length in milliseconds to the nearest second: "14 s"

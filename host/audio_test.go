@@ -166,6 +166,30 @@ func TestPastInfoAudio(t *testing.T) {
 	}
 }
 
+// Audio clearly short of what its info frame counts, as a cut download is,
+// is estimated from its size, or with --deep counted frame by frame, and
+// the note says how far short of the count it ends.
+func TestShortOfInfoAudio(t *testing.T) {
+	path := writeFile(t, "cut.mp3", v23Tag(frame23("TIT2", text("Cut"))), mpegFrame(infoTag(1000, 417000)), bytes.Repeat(mpegFrame(nil), 300))
+	a := runJSON(t, path)[0].Audio
+	if a == nil || a.How != "estimate" || a.InfoFrame == nil || a.InfoFrame.BytesShort != 291483 || a.InfoFrame.BytesPast != 0 || num(a.DurationMS) != 7863 {
+		t.Fatalf("audio %+v", a)
+	}
+	var out, errs bytes.Buffer
+	for _, args := range [][]string{{"--check", "--notes", path}, {"--check", "--notes", "--deep", path}} {
+		out.Reset()
+		run(args, &out, &errs, false)
+		if want := "note: audio ends 284.7 KB (about 18 s) short of what its info frame counts (0:26.1), maybe a cut download"; !strings.Contains(out.String(), want) {
+			t.Errorf("%v: %q", args, out.String())
+		}
+	}
+	out.Reset()
+	run([]string{"--json", "--deep", path}, &out, &errs, false)
+	if !strings.Contains(out.String(), `"frames":300,"duration_ms":7837,"how":"counted","info_frame":{"frames":1000,"bytes":417000,"duration_ms":26122,"bytes_short":291483}}`) {
+		t.Errorf("deep JSON:\n%s", out.String())
+	}
+}
+
 // A stream with no info frame is estimated from its size, and with --deep
 // counted frame by frame; one with an info frame keeps its count.
 func TestCountedAudio(t *testing.T) {

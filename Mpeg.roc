@@ -394,11 +394,17 @@ Mpeg :: [].{
 
 	# Streams
 
-	## How many more bytes than its info frame counts a stream must hold
-	## before it is taken as running past it: 1% of the count, at least 64
-	## KB. Taggers and writers leave a few kilobytes off either way.
-	past_margin : U64 -> U64
-	past_margin = |counted| U64.max(65536, counted // 100)
+	## How many more or fewer bytes than its info frame counts a stream must
+	## hold before it is taken as running past the count or ending short of
+	## it: 1% of the count, at least 64 KB. Taggers and writers leave a few
+	## kilobytes off either way.
+	count_margin : U64 -> U64
+	count_margin = |counted| U64.max(65536, counted // 100)
+
+	## The lowest bit rate in kbps a frame can have (MPEG-2 and 2.5 layers
+	## II and III). An info frame whose count averages less is broken.
+	lowest_kbps : U64
+	lowest_kbps = 8
 
 	## How far into all of a stretch of audio its first frame is looked for,
 	## past the zero bytes it starts with: as far as the host reads of a
@@ -451,12 +457,13 @@ Mpeg :: [].{
 					_ => bytes
 				}
 				claim = { info: kind, frames, bytes: counted, gap }
-				if bytes <= counted + Mpeg.past_margin(counted) return Ok({ header: first, encoder, length: Counted(claim) })
-				# Audio clearly past the count is walked when the host sent all of
-				# it; else its size gives the length.
+				margin = Mpeg.count_margin(counted)
+				if bytes <= counted + margin and bytes + margin >= counted return Ok({ header: first, encoder, length: Counted(claim) })
+				# Audio clearly past the count, or short of it, is walked when the
+				# host sent all of it; else its size gives the length.
 				length = match reach {
-					Whole => WalkedPastInfo({ bytes, walk: Mpeg.walk(b, sound, first), claim })
-					Start => PastInfo({ bytes, claim })
+					Whole => WalkedMiscounted({ bytes, walk: Mpeg.walk(b, sound, first), claim })
+					Start => Miscounted({ bytes, claim })
 				}
 				Ok({ header: first, encoder, length })
 			}
@@ -473,11 +480,9 @@ Mpeg :: [].{
 		h = s.header
 		match s.length {
 			Counted(claim) => Mpeg.claimed(h, claim)
-			Walked({ frames, .. }) | WalkedPastInfo({ walk: { frames, .. }, .. }) => Model.Duration.from(frames * Mpeg.samples_per_frame(h), h.sample_rate)
+			Walked({ frames, .. }) | WalkedMiscounted({ walk: { frames, .. }, .. }) => Model.Duration.from(frames * Mpeg.samples_per_frame(h), h.sample_rate)
 			Sized({ bytes, .. }) => Model.Duration.from(bytes * 8, h.kbps * 1000)
-			# The info frame's average bit rate, in bits per second; its frames
-			# are more than 0 in a PastInfo length.
-			PastInfo({ bytes, claim }) => Model.Duration.from(bytes * 8, claim.bytes * 8 * h.sample_rate // (claim.frames * Mpeg.samples_per_frame(h)))
+			Miscounted({ bytes, claim }) => Model.Duration.from(bytes * 8, Mpeg.claim_rate(h, claim))
 		}
 	}
 
@@ -493,12 +498,25 @@ Mpeg :: [].{
 		Model.Duration.from(trimmed, h.sample_rate)
 	}
 
-	## What a stream's info frame counts when the audio runs past it, and
-	## the bytes of audio past the count: all of the audio's bytes from the
-	## first frame less those it counts.
-	past_info : Model.MpegStream -> Model.Opt({ claim : Model.InfoCount, past : U64 })
-	past_info = |s| match s.length {
-		PastInfo({ bytes, claim }) | WalkedPastInfo({ bytes, claim, .. }) => Known({ claim, past: Bytes.sat_sub(bytes, claim.bytes) })
+	## The bits per second of the audio an info frame counts, with the
+	## frames of the stream `h`: its bytes over its frames' length, or the
+	## frame's own rate when that is less than any frame can have. Its frames
+	## are more than 0.
+	claim_rate : Model.MpegHeader, Model.InfoCount -> U64
+	claim_rate = |h, { frames, bytes, .. }| {
+		rate = bytes * 8 * h.sample_rate // (frames * Mpeg.samples_per_frame(h))
+		if (rate >= Mpeg.lowest_kbps * 1000) rate else h.kbps * 1000
+	}
+
+	## What a stream's info frame counts when the audio runs past it or ends
+	## short of it, and by how many bytes of the audio's from the first
+	## frame.
+	miscount : Model.MpegStream -> Model.Opt({ claim : Model.InfoCount, off : [Past(U64), Short(U64)] })
+	miscount = |s| match s.length {
+		Miscounted({ bytes, claim }) | WalkedMiscounted({ bytes, claim, .. }) => {
+			off = if (bytes > claim.bytes) Past(bytes - claim.bytes) else Short(claim.bytes - bytes)
+			Known({ claim, off })
+		}
 		_ => Missing
 	}
 
@@ -511,7 +529,7 @@ Mpeg :: [].{
 	kbps = |s| {
 		h = s.header
 		average = |frames, counted| match Model.Duration.from(frames * Mpeg.samples_per_frame(h), h.sample_rate).map_ok(|d| Model.Duration.kbps(d, counted)) {
-			Ok(Known(n)) => n
+			Ok(Known(n)) if n >= Mpeg.lowest_kbps => n
 			_ => h.kbps
 		}
 		constant = |frames, counted| {
@@ -520,9 +538,9 @@ Mpeg :: [].{
 		}
 		match s.length {
 			Sized(_) => h.kbps
-			Counted({ info: Info, frames, bytes, .. }) | PastInfo({ claim: { info: Info, frames, bytes, .. }, .. }) => constant(frames, bytes)
-			Counted({ frames, bytes, .. }) | PastInfo({ claim: { frames, bytes, .. }, .. }) => average(frames, bytes)
-			Walked({ frames, bytes, .. }) | WalkedPastInfo({ walk: { frames, bytes, .. }, .. }) => average(frames, bytes)
+			Counted({ info: Info, frames, bytes, .. }) | Miscounted({ claim: { info: Info, frames, bytes, .. }, .. }) => constant(frames, bytes)
+			Counted({ frames, bytes, .. }) | Miscounted({ claim: { frames, bytes, .. }, .. }) => average(frames, bytes)
+			Walked({ frames, bytes, .. }) | WalkedMiscounted({ walk: { frames, bytes, .. }, .. }) => average(frames, bytes)
 		}
 	}
 
@@ -536,8 +554,8 @@ Mpeg :: [].{
 	## its first frames, or a walk by all of them.
 	vbr : Model.MpegStream -> Bool
 	vbr = |s| match s.length {
-		Counted({ info: kind, .. }) | PastInfo({ claim: { info: kind, .. }, .. }) => kind != Info
-		Sized({ vbr: varies, .. }) | Walked({ vbr: varies, .. }) | WalkedPastInfo({ walk: { vbr: varies, .. }, .. }) => varies
+		Counted({ info: kind, .. }) | Miscounted({ claim: { info: kind, .. }, .. }) => kind != Info
+		Sized({ vbr: varies, .. }) | Walked({ vbr: varies, .. }) | WalkedMiscounted({ walk: { vbr: varies, .. }, .. }) => varies
 	}
 }
 
@@ -726,7 +744,7 @@ expect {
 	tag = "Info".to_utf8().concat(be32_bytes(3)).concat(be32_bytes(1000)).concat(be32_bytes(417_000))
 	b = info_frame(header_128, 32, tag).concat(frames_128(3))
 	s = Mpeg.stream(834_000, b, Start)
-	s.map_ok(|x| x.length) == Ok(PastInfo({ bytes: 834_000, claim: { info: Info, frames: 1000, bytes: 417_000, gap: Missing } }))
+	s.map_ok(|x| x.length) == Ok(Miscounted({ bytes: 834_000, claim: { info: Info, frames: 1000, bytes: 417_000, gap: Missing } }))
 		and s.map_ok(|x| Mpeg.duration(x).map_ok(Model.Duration.millis)) == Ok(Ok(52245))
 }
 
@@ -737,15 +755,15 @@ expect {
 	Mpeg.stream(430_000, b, Start).map_ok(|x| x.length) == Ok(Counted({ info: Info, frames: 1000, bytes: 417_000, gap: Missing }))
 }
 
-# Counts as large as the fields hold don't overflow: the length is left out
-# when no bit rate comes from them.
+# Counts as large as the fields hold don't overflow, and a count averaging
+# less than any bit rate gives way to the frame's own rate.
 expect {
 	tag = "Xing".to_utf8().concat(be32_bytes(3)).concat(be32_bytes(0xFFFFFFFF)).concat(be32_bytes(1))
 	b = info_frame(header_128, 32, tag).concat(frames_128(3))
 	s = Mpeg.stream(0xFFFFFFFFFF, b, Start)
-	s.map_ok(|x| x.length) == Ok(PastInfo({ bytes: 0xFFFFFFFFFF, claim: { info: Xing, frames: 0xFFFFFFFF, bytes: 1, gap: Missing } }))
-		and s.map_ok(|x| Mpeg.duration(x).is_err()) == Ok(True)
-		and s.map_ok(Mpeg.kbps) == Ok(0)
+	s.map_ok(|x| x.length) == Ok(Miscounted({ bytes: 0xFFFFFFFFFF, claim: { info: Xing, frames: 0xFFFFFFFF, bytes: 1, gap: Missing } }))
+		and s.map_ok(|x| Mpeg.duration(x).map_ok(Model.Duration.millis)) == Ok(Ok(68_719_476_736))
+		and s.map_ok(Mpeg.kbps) == Ok(128)
 }
 
 ## `n` frames of the header `head`, each `len` bytes.
@@ -859,13 +877,13 @@ expect {
 	claim = { info: Info, frames: 10, bytes: 4170, gap: Missing }
 	whole_s = Mpeg.stream(past_count.len(), past_count, Whole)
 	start_s = Mpeg.stream(past_count.len(), past_count, Start)
-	whole_s.map_ok(|x| x.length) == Ok(WalkedPastInfo({ bytes: past_count.len(), walk: { frames: 300, bytes: 125_100, vbr: False, skipped: 0, tail: Clean }, claim }))
+	whole_s.map_ok(|x| x.length) == Ok(WalkedMiscounted({ bytes: past_count.len(), walk: { frames: 300, bytes: 125_100, vbr: False, skipped: 0, tail: Clean }, claim }))
 		and whole_s.map_ok(|x| Mpeg.duration(x).map_ok(Model.Duration.millis)) == Ok(Ok(7837))
 		and whole_s.map_ok(Mpeg.kbps) == Ok(128)
-		and whole_s.map_ok(Mpeg.past_info) == Ok(Known({ claim, past: 121_347 }))
-		and start_s.map_ok(|x| x.length) == Ok(PastInfo({ bytes: past_count.len(), claim }))
+		and whole_s.map_ok(Mpeg.miscount) == Ok(Known({ claim, off: Past(121_347) }))
+		and start_s.map_ok(|x| x.length) == Ok(Miscounted({ bytes: past_count.len(), claim }))
 		and start_s.map_ok(|x| Mpeg.duration(x).map_ok(Model.Duration.millis)) == Ok(Ok(7863))
-		and start_s.map_ok(Mpeg.past_info) == Ok(Known({ claim, past: 121_347 }))
+		and start_s.map_ok(Mpeg.miscount) == Ok(Known({ claim, off: Past(121_347) }))
 }
 
 # A run of junk in the audio past the count is skipped and counted, and the
@@ -873,8 +891,8 @@ expect {
 expect {
 	b = past_count.concat(List.repeat(0x20, 100)).concat(frames_128(150)).concat(List.repeat(0x20, 7))
 	s = Mpeg.stream(b.len(), b, Whole)
-	s.map_ok(|x| x.length) == Ok(WalkedPastInfo({ bytes: b.len(), walk: { frames: 450, bytes: 187_650, vbr: False, skipped: 100, tail: Junk(7) }, claim: { info: Info, frames: 10, bytes: 4170, gap: Missing } }))
-		and s.map_ok(Mpeg.past_info) == Ok(Known({ claim: { info: Info, frames: 10, bytes: 4170, gap: Missing }, past: b.len() - 4170 }))
+	s.map_ok(|x| x.length) == Ok(WalkedMiscounted({ bytes: b.len(), walk: { frames: 450, bytes: 187_650, vbr: False, skipped: 100, tail: Junk(7) }, claim: { info: Info, frames: 10, bytes: 4170, gap: Missing } }))
+		and s.map_ok(Mpeg.miscount) == Ok(Known({ claim: { info: Info, frames: 10, bytes: 4170, gap: Missing }, off: Past(b.len() - 4170) }))
 }
 
 # The length an info frame counts: its frames, less the encoder delay and
@@ -885,4 +903,20 @@ expect {
 	trimmed = { ..plain, gap: Known({ delay: 576, padding: 1000 }) }
 	Mpeg.claimed(h, plain).map_ok(Model.Duration.millis) == Ok(261)
 		and Mpeg.claimed(h, trimmed).map_ok(Model.Duration.millis) == Ok(225)
+}
+
+# Audio clearly short of what its info frame counts, as a cut download is:
+# estimated from its size at the info frame's average bit rate, or walked
+# when sent whole, keeping what the info frame counts and the bytes short.
+expect {
+	tag = "Info".to_utf8().concat(be32_bytes(3)).concat(be32_bytes(1000)).concat(be32_bytes(417_000))
+	b = info_frame(header_128, 32, tag).concat(frames_128(300))
+	claim = { info: Info, frames: 1000, bytes: 417_000, gap: Missing }
+	start_s = Mpeg.stream(b.len(), b, Start)
+	whole_s = Mpeg.stream(b.len(), b, Whole)
+	start_s.map_ok(|x| x.length) == Ok(Miscounted({ bytes: b.len(), claim }))
+		and start_s.map_ok(|x| Mpeg.duration(x).map_ok(Model.Duration.millis)) == Ok(Ok(7863))
+		and start_s.map_ok(Mpeg.miscount) == Ok(Known({ claim, off: Short(417_000 - b.len()) }))
+		and whole_s.map_ok(|x| x.length) == Ok(WalkedMiscounted({ bytes: b.len(), walk: { frames: 300, bytes: 125_100, vbr: False, skipped: 0, tail: Clean }, claim }))
+		and whole_s.map_ok(|x| Mpeg.duration(x).map_ok(Model.Duration.millis)) == Ok(Ok(7837))
 }
