@@ -12,64 +12,64 @@ Lyrics3 :: [].{
 	read = |bytes| {
 		n = bytes.len()
 		v1 = n >= 20 and bytes.sublist({ start: n - 9, len: 9 }) == "LYRICSEND".to_utf8()
-		if v1 {
-			lyrics = bytes.sublist({ start: 11, len: n - 20 })
-			{
-				kind: Lyrics3(V1),
-				size: n,
-				flags: [],
-				warnings: [],
-				frames: [{ id: "LYR", size: lyrics.len(), flags: [], warnings: [], body: Text([Bytes.latin1(lyrics)]) }],
-				clean: Lyrics3.clean([{ id: "LYR", value: Bytes.latin1(lyrics) }]),
-			}
-		} else {
-			v2 = n >= 26 and bytes.sublist({ start: n - 9, len: 9 }) == "LYRICS200".to_utf8()
-			end = if (v2) n - 15 else n
-			walked = Lyrics3.read_fields(bytes.sublist({ start: 11, len: Bytes.sat_sub(end, 11) }))
-			var $warnings = []
-			if !v2 {
-				$warnings = $warnings.append("no LYRICS200 or LYRICSEND at the end")
-			} else if Lyrics3.digits(bytes.sublist({ start: n - 15, len: 6 })) != Ok(end) {
-				$warnings = $warnings.append("tag says ${Lyrics3.size_text(bytes.sublist({ start: n - 15, len: 6 }))} bytes, region holds ${end.to_str()}")
-			} else {}
-			{
-				kind: Lyrics3(V2),
-				size: n,
-				flags: [],
-				warnings: $warnings.concat(walked.warnings),
-				frames: walked.frames,
-				clean: Lyrics3.clean(walked.fields),
-			}
+		if v1 return Lyrics3.read_v1(bytes)
+		v2 = n >= 26 and bytes.sublist({ start: n - 9, len: 9 }) == "LYRICS200".to_utf8()
+		end = if (v2) n - 15 else n
+		# Used only when v2 holds (26 bytes or more); sat_sub keeps a shorter region from underflowing.
+		size_field = bytes.sublist({ start: Bytes.sat_sub(n, 15), len: 6 })
+		fields = Lyrics3.read_fields(bytes.sublist({ start: 11, len: Bytes.sat_sub(end, 11) }))
+		size_warning =
+			if (!v2)
+				["no LYRICS200 or LYRICSEND at the end"]
+			else if (Lyrics3.digits(size_field) != Ok(end))
+				["tag says ${Lyrics3.size_text(size_field)} bytes, region holds ${end.to_str()}"]
+			else
+				[]
+		{
+			kind: Lyrics3(V2),
+			size: n,
+			flags: [],
+			warnings: size_warning.concat(fields.warnings),
+			frames: fields.read.map(Lyrics3.frame_of),
+			clean: Lyrics3.clean(fields.read.map(|f| { id: f.id, value: f.value })),
 		}
 	}
 
+	## Version 1: the lyrics between "LYRICSBEGIN" and "LYRICSEND", at least 20 bytes.
+	read_v1 = |bytes| {
+		lyrics = bytes.sublist({ start: 11, len: bytes.len() - 20 })
+		{
+			kind: Lyrics3(V1),
+			size: bytes.len(),
+			flags: [],
+			warnings: [],
+			frames: [{ id: "LYR", size: lyrics.len(), flags: [], warnings: [], body: Text([Bytes.latin1(lyrics)]) }],
+			clean: Lyrics3.clean([{ id: "LYR", value: Bytes.latin1(lyrics) }]),
+		}
+	}
+
+	## The version 2 fields in `d`, up to the first one that can't be read.
 	read_fields = |d| {
 		n = d.len()
 		var $pos = 0
-		var $frames = []
-		var $fields = []
-		var $warnings = []
-		var $done = False
-		while !$done and $pos < n {
-			id_bytes = d.sublist({ start: $pos, len: 3 })
+		var $read = []
+		while $pos < n {
 			match Lyrics3.digits(d.sublist({ start: $pos + 3, len: 5 })) {
 				Ok(size) if $pos + 8 <= n => {
-					id = Bytes.latin1(id_bytes)
 					room = n - ($pos + 8)
 					value = Bytes.latin1(d.sublist({ start: $pos + 8, len: U64.min(size, room) }))
 					notes = if (size > room) ["field says ${size.to_str()} bytes, ${room.to_str()} left in tag"] else []
-					$frames = $frames.append({ id, size, flags: [], warnings: notes, body: Text([value]) })
-					$fields = $fields.append({ id, value })
+					$read = $read.append({ id: Bytes.latin1(d.sublist({ start: $pos, len: 3 })), size, value, notes })
 					$pos = $pos + 8 + size
 				}
-				_ => {
-					$warnings = $warnings.append("unreadable field at byte ${($pos + 11).to_str()}, rest of tag skipped")
-					$done = True
-				}
+				_ => return { read: $read, warnings: ["unreadable field at byte ${($pos + 11).to_str()}, rest of tag skipped"] }
 			}
 		}
-		{ frames: $frames, fields: $fields, warnings: $warnings }
+		{ read: $read, warnings: [] }
 	}
+
+	## The frame for one version 2 field.
+	frame_of = |f| { id: f.id, size: f.size, flags: [], warnings: f.notes, body: Text([f.value]) }
 
 	## A decimal number filling all of `b`.
 	## The tag's size field as written, for warnings.
@@ -84,15 +84,12 @@ Lyrics3 :: [].{
 			Err(NotDigits)
 
 	clean = |fields| {
-		get = |id| {
-			var $found = Missing
-			for f in fields {
-				if $found == Missing and f.id == id and f.value.trim() != "" {
-					$found = Known(f.value.trim())
-				} else {}
-			}
-			$found
-		}
+		get = |id|
+			fields
+				.keep_if(|f| f.id == id)
+				.map(|f| f.value.trim())
+				.find_first(|v| v != "")
+				.map_ok(|v| Known(v)) ?? Missing
 		{
 			title: get("ETT"),
 			artist: get("EAR"),

@@ -27,109 +27,87 @@ Ape :: [].{
 		start = if (has_header) 32 else 0
 		end = if (has_footer) n - 32 else n
 		walked = Ape.read_items(bytes.sublist({ start, len: Bytes.sat_sub(end, start) }), count, number)
-		var $flags = []
-		if has_header {
-			$flags = $flags.append("header")
-		} else {}
-		if has_footer {
-			$flags = $flags.append("footer")
-		} else {}
-		if Ape.flag(tag_flags, 0) {
-			$flags = $flags.append("read-only")
-		} else {}
-		var $warnings = []
-		if n < 32 or !Ape.magic_at(bytes, at) {
-			$warnings = $warnings.append("region is shorter than an APE header")
-		} else if number != 1000 and number != 2000 {
-			$warnings = $warnings.append("unknown APE version ${number.to_str()}, read as version 2")
-		} else {}
+		flags = Model.texts_if([(has_header, "header"), (has_footer, "footer"), (Ape.flag(tag_flags, 0), "read-only")])
+		version_warning =
+			if (n < 32 or !Ape.magic_at(bytes, at))
+				["region is shorter than an APE header"]
+			else if (number != 1000 and number != 2000)
+				["unknown APE version ${number.to_str()}, read as version 2"]
+			else
+				[]
 		expected = Bytes.sat_sub(end, start) + (if (has_footer) 32 else 0)
-		if n >= 32 and declared != expected {
-			$warnings = $warnings.append("tag says ${declared.to_str()} bytes, region holds ${expected.to_str()}")
-		} else {}
+		size_warning = Model.texts_if([(n >= 32 and declared != expected, "tag says ${declared.to_str()} bytes, region holds ${expected.to_str()}")])
+		frames = walked.read.map(|r| r.frame)
 		{
 			kind: Ape(if (number == 1000) V1 else if (number == 2000) V2 else Other(number)),
 			size: n,
-			flags: $flags,
-			warnings: $warnings.concat(walked.warnings),
-			frames: walked.frames,
+			flags,
+			warnings: version_warning.concat(size_warning).concat(walked.warnings),
+			frames,
 			clean: {
-				..Ape.clean(walked.items),
-				pictures: walked.frames.keep_if(|fr| match fr.body {
+				..Ape.clean(walked.read.join_map(|r| r.keyed)),
+				pictures: frames.count_if(|fr| match fr.body {
 					Picture(_) => True
 					_ => False
-				}).len(),
+				}),
 			},
 		}
 	}
 
-	## The items in `d`, as frames, and as key and values for the clean record.
+	## The items in `d`, each as a frame and, unless it is a locator, as key
+	## and values for the clean record.
 	read_items = |d, count, number| {
-		n = d.len()
 		var $pos = 0
-		var $seen = 0
-		var $frames = []
-		var $items = []
-		var $warnings = []
-		var $done = False
-		while !$done and $seen < count and $pos + 8 < n {
-			size = Bytes.le32(d, $pos)
-			item_flags = Bytes.le32(d, $pos + 4)
-			key_start = $pos + 8
-			# Keys are at most 255 bytes and end in a NUL.
-			window = d.sublist({ start: key_start, len: 256 })
-			key_len = window.keep_until(|x| x == 0).len()
-			if key_len == window.len() {
-				$warnings = $warnings.append("item key at byte ${$pos.to_str()} has no end, rest of tag skipped")
-				$done = True
-			} else {
-				key_bytes = window.take_first(key_len)
-				key = Bytes.latin1(key_bytes)
-				data_start = key_start + key_len + 1
-				room = Bytes.sat_sub(n, data_start)
-				data = d.sublist({ start: data_start, len: U64.min(size, room) })
-				# APEv1 has no item types: every item is text.
-				kind = if (number == 1000) 0 else (item_flags // 2) % 4
-				var $flags = []
-				if number != 1000 and Ape.flag(item_flags, 0) {
-					$flags = $flags.append("read-only")
-				} else {}
-				var $notes = []
-				if key_len == 0 or !key_bytes.all(|x| x >= 0x20 and x < 0x7F) {
-					$notes = $notes.append("item key is not printable ASCII")
-				} else {}
-				if size > room {
-					$notes = $notes.append("item says ${size.to_str()} bytes, ${room.to_str()} left in tag")
-				} else {}
-				utf8 = Str.from_utf8(data).is_ok()
-				if (kind == 0 or kind == 2) and !utf8 and number != 1000 {
-					$notes = $notes.append("not valid UTF-8, read as Latin-1")
-				} else {}
-				if kind == 3 {
-					$notes = $notes.append("reserved item type, shown as binary")
-				} else {}
-				if kind == 0 {
-					values = Ape.split_values(data)
-					$frames = $frames.append({ id: key, size, flags: $flags, warnings: $notes, body: Text(values) })
-					$items = $items.append({ key: Ape.lower(key_bytes), values })
-				} else if kind == 2 {
-					url = Ape.text(data)
-					$frames = $frames.append({ id: key, size, flags: $flags.append("external"), warnings: $notes, body: Url(url) })
-				} else if Ape.lower(key_bytes).starts_with("cover art") {
-					$frames = $frames.append({ id: key, size, flags: $flags.append("binary"), warnings: $notes, body: Ape.cover(Ape.lower(key_bytes), data) })
-					$items = $items.append({ key: Ape.lower(key_bytes), values: [] })
-				} else {
-					$frames = $frames.append({ id: key, size, flags: $flags.append("binary"), warnings: $notes, body: Unknown({ preview: Bytes.hex(data) }) })
-					$items = $items.append({ key: Ape.lower(key_bytes), values: [] })
+		var $read = []
+		while $read.len() < count and $pos + 8 < d.len() {
+			match Ape.item_at(d, $pos, number) {
+				Read(item, next) => {
+					$read = $read.append(item)
+					$pos = next
 				}
-				$seen = $seen + 1
-				$pos = data_start + size
+				Unended => return { read: $read, warnings: ["item key at byte ${$pos.to_str()} has no end, rest of tag skipped"] }
 			}
 		}
-		if !$done and $seen < count {
-			$warnings = $warnings.append("tag says ${count.to_str()} items, ${$seen.to_str()} read")
-		} else {}
-		{ frames: $frames, items: $items, warnings: $warnings }
+		short = Model.texts_if([($read.len() < count, "tag says ${count.to_str()} items, ${$read.len().to_str()} read")])
+		{ read: $read, warnings: short }
+	}
+
+	## The item at `pos` and where the next one starts, or Unended when its
+	## key has no end.
+	item_at = |d, pos, number| {
+		size = Bytes.le32(d, pos)
+		item_flags = Bytes.le32(d, pos + 4)
+		key_start = pos + 8
+		# Keys are at most 255 bytes and end in a NUL.
+		window = d.sublist({ start: key_start, len: 256 })
+		key_len = window.keep_until(|x| x == 0).len()
+		if key_len == window.len() return Unended
+		key_bytes = window.take_first(key_len)
+		key = Ape.lower(key_bytes)
+		data_start = key_start + key_len + 1
+		room = Bytes.sat_sub(d.len(), data_start)
+		data = d.sublist({ start: data_start, len: U64.min(size, room) })
+		# APEv1 has no item types: every item is text.
+		kind = if (number == 1000) 0 else (item_flags // 2) % 4
+		utf8 = Str.from_utf8(data).is_ok()
+		flags = Model.texts_if([(number != 1000 and Ape.flag(item_flags, 0), "read-only")])
+		notes = Model.texts_if([
+			(key_len == 0 or !key_bytes.all(|x| x >= 0x20 and x < 0x7F), "item key is not printable ASCII"),
+			(size > room, "item says ${size.to_str()} bytes, ${room.to_str()} left in tag"),
+			((kind == 0 or kind == 2) and !utf8 and number != 1000, "not valid UTF-8, read as Latin-1"),
+			(kind == 3, "reserved item type, shown as binary"),
+		])
+		frame = |more_flags, body| { id: Bytes.latin1(key_bytes), size, flags: flags.concat(more_flags), warnings: notes, body }
+		next = data_start + size
+		match kind {
+			0 => {
+				values = Ape.split_values(data)
+				Read({ frame: frame([], Text(values)), keyed: [{ key, values }] }, next)
+			}
+			2 => Read({ frame: frame(["external"], Url(Ape.text(data))), keyed: [] }, next)
+			_ if key.starts_with("cover art") => Read({ frame: frame(["binary"], Ape.cover(key, data)), keyed: [{ key, values: [] }] }, next)
+			_ => Read({ frame: frame(["binary"], Unknown({ preview: Bytes.hex(data) })), keyed: [{ key, values: [] }] }, next)
+		}
 	}
 
 	clean = |items| {
@@ -137,17 +115,7 @@ Ape :: [].{
 		track = Model.position(first(["track"]))
 		disc = Model.position(first(["disc", "discnumber"]))
 		date = Model.date_from(first(["year", "date"]))
-		var $genres = []
-		for item in items {
-			if item.key == "genre" {
-				for v in item.values {
-					name = v.trim()
-					if name != "" and $genres.len() < Model.max_values and !$genres.contains(name) {
-						$genres = $genres.append(name)
-					} else {}
-				}
-			} else {}
-		}
+		genres = items.keep_if(|item| item.key == "genre").join_map(|item| item.values.map(Str.trim)).keep_if(|v| v != "")
 		{
 			title: first(["title"]),
 			artist: first(["artist"]),
@@ -156,7 +124,7 @@ Ape :: [].{
 			track,
 			disc,
 			date,
-			genres: $genres,
+			genres: Model.distinct(genres),
 			comment: first(["comment"]),
 			bpm: first(["bpm"]),
 			key: first(["key", "initialkey"]),
@@ -170,33 +138,15 @@ Ape :: [].{
 	}
 
 	## The values of the first item among `keys` that has text, joined.
-	first_value = |items, keys| {
-		var $found = Missing
-		for item in items {
-			if $found == Missing and keys.contains(item.key) {
-				joined = Str.join_with(item.values.map(Str.trim).keep_if(|v| v != ""), "; ")
-				if joined != "" {
-					$found = Known(joined)
-				} else {}
-			} else {}
-		}
-		$found
-	}
+	first_value = |items, keys|
+		Model.opt(items.keep_if(|item| keys.contains(item.key)).map(|item| Model.joined(item.values)).find_first(|v| v != ""))
 
 	## NUL-separated values, with the empty one after a final NUL dropped.
 	split_values : List(U8) -> List(Str)
 	split_values = |d| {
-		var $out = []
-		var $current = []
-		for b in d {
-			if b == 0 {
-				$out = $out.append(Ape.text($current))
-				$current = []
-			} else {
-				$current = $current.append(b)
-			}
-		}
-		if $current.is_empty() $out else $out.append(Ape.text($current))
+		pieces = d.split_on(0)
+		kept = if (pieces.last() == Ok([])) pieces.drop_last(1) else pieces
+		kept.map(Ape.text)
 	}
 
 	## UTF-8, or Latin-1 when the bytes are not valid UTF-8.
