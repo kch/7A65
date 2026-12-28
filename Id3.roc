@@ -1,4 +1,4 @@
-## Reads one ID3 tag region into a typed tag, and writes it out as JSON.
+## Reads one ID3 tag region (ID3v2, Enhanced TAG or ID3v1) into a typed tag.
 ##
 ## A region is the bytes of a single tag, as the host found it in the file:
 ## an ID3v2 tag from its "ID3" header (footer included), the 128 bytes of an
@@ -6,46 +6,19 @@
 ## field: every read is bounds-checked, a bad frame becomes an error on that
 ## frame, and parsing goes on with the next one.
 
-import Ape
 import Bytes
-import Flac
-import JsonOut
-import Lyrics3
 import Model
-import Mp4
 import Names
 
 Id3 :: [].{
 
-	## The JSON for one tag region.
-	parse : List(U8) -> Str
-	parse = |bytes| Id3.to_json(Id3.read(bytes))
-
-	## The image bytes of the region's front cover, or of its first picture
-	## when none is marked front cover; empty when it holds no picture.
-	cover : List(U8) -> List(U8)
-	cover = |bytes| {
-		images = Id3.read(bytes).frames.keep_oks(Id3.picture_of).keep_if(|p| !p.data.is_empty())
-		front = images.find_first(|p| p.kind == 3)
-		match front {
-			Ok(p) => p.data
-			Err(_) => images.first().map_ok(|p| p.data) ?? []
-		}
-	}
-
-	picture_of : Model.Frame -> Try({ mime : Str, kind : U32, desc : Str, size : U64, data : List(U8) }, [NotPicture])
-	picture_of = |f| match f.body {
-		Picture(p) => Ok(p)
-		_ => Err(NotPicture)
-	}
-
-	## The typed tag for one tag region.
+	## The typed tag for one ID3 region: ID3v2, Enhanced TAG or ID3v1.
 	read : List(U8) -> Model.Tag
-	read = |bytes| {
-		# An APE tag without a header starts with its first item; its footer ends the region.
-		n = bytes.len()
-		if n >= 32 and bytes.sublist({ start: n - 32, len: 8 }) == "APETAGEX".to_utf8() and bytes.sublist({ start: 0, len: 8 }) != "APETAGEX".to_utf8() return Ape.read(bytes)
-		Id3.read_magic(bytes)
+	read = |bytes| match bytes {
+		[0x49, 0x44, 0x33, ..] => Id3.read_v2(bytes)
+		[0x54, 0x41, 0x47, 0x2B, ..] => Id3.read_enhanced(bytes)
+		[0x54, 0x41, 0x47, ..] => Id3.read_v1(bytes)
+		_ => Model.unknown(bytes, "region does not start with an ID3 or TAG header")
 	}
 
 	## A POPM play counter: a big-endian number of any length, held at the
@@ -53,25 +26,6 @@ Id3 :: [].{
 	counter : List(U8) -> U64
 	counter = |bytes| bytes.fold_until(0, |n, b| if (n > U64.highest // 256) Break(U64.highest) else Continue(n * 256 + b.to_u64()))
 
-	## The typed tag for a region, picked by the magic it starts with.
-	read_magic : List(U8) -> Model.Tag
-	read_magic = |bytes| match bytes {
-		[0x49, 0x44, 0x33, ..] => Id3.read_v2(bytes)
-		[0x54, 0x41, 0x47, 0x2B, ..] => Id3.read_enhanced(bytes)
-		[0x54, 0x41, 0x47, ..] => Id3.read_v1(bytes)
-		[0x41, 0x50, 0x45, 0x54, 0x41, 0x47, 0x45, 0x58, ..] => Ape.read(bytes)
-		[0x4C, 0x59, 0x52, 0x49, 0x43, 0x53, 0x42, 0x45, 0x47, 0x49, 0x4E, ..] => Lyrics3.read(bytes)
-		[0x66, 0x4C, 0x61, 0x43, ..] => Flac.read(bytes)
-		[_, _, _, _, 0x6D, 0x6F, 0x6F, 0x76, ..] => Mp4.read(bytes)
-		_ => {
-			kind: Unknown,
-			size: bytes.len(),
-			flags: [],
-			warnings: ["region does not start with an ID3 or TAG header"],
-			frames: [],
-			clean: Model.empty_clean,
-		}
-	}
 
 	# ID3v2
 
@@ -481,7 +435,7 @@ Id3 :: [].{
 			},
 			composer: text(["TCOM", "TCM"]),
 			grouping: text(["TIT1", "TT1"]),
-			pictures: frames.keep_oks(Id3.picture_of).len(),
+			pictures: frames.keep_oks(Model.picture_of).len(),
 			lyrics: frames.any(|f| match f.body {
 				Lyrics(n) => n.text.trim() != ""
 				_ => False
@@ -710,146 +664,6 @@ Id3 :: [].{
 	flag_set : U8, U8 -> Bool
 	flag_set = |flags, bit| U8.bitwise_and(flags, bit) != 0
 
-	# JSON
-
-	to_json : Model.Tag -> Str
-	to_json = |t| JsonOut.obj([
-		("kind", JsonOut.str(Id3.kind_name(t.kind))),
-		("version", JsonOut.str(Id3.kind_version(t.kind))),
-		("size", JsonOut.num(t.size)),
-		("flags", JsonOut.strs(t.flags)),
-		("warnings", JsonOut.strs(t.warnings)),
-		("clean", Id3.clean_json(t.clean)),
-		("frames", JsonOut.arr(t.frames.map(Id3.frame_json))),
-	])
-
-	## The kind of tag, as the JSON names it.
-	kind_name : Model.Kind -> Str
-	kind_name = |k| match k {
-		Id3v2(_) => "id3v2"
-		Id3v1(_) => "id3v1"
-		EnhancedTag => "id3v1-enhanced"
-		Ape(_) => "ape"
-		Lyrics3(_) => "lyrics3"
-		Flac => "flac"
-		Mp4 => "mp4"
-		Unknown => "unknown"
-	}
-
-	## The version, as the JSON writes it: "2.3.0", "1.1", "TAG+", or empty.
-	kind_version : Model.Kind -> Str
-	kind_version = |k| match k {
-		Id3v2({ major, revision }) => "2.${major.to_str()}.${revision.to_str()}"
-		Id3v1({ track }) => if (track) "1.1" else "1.0"
-		EnhancedTag => "TAG+"
-		Ape(V1) | Lyrics3(V1) => "1"
-		Ape(V2) | Lyrics3(V2) => "2"
-		Ape(Other(n)) => n.to_str()
-		Flac => ""
-		Mp4 => ""
-		Unknown => ""
-	}
-
-	frame_json : Model.Frame -> Str
-	frame_json = |f| {
-		base = [
-			("id", JsonOut.str(f.id)),
-			("size", JsonOut.num(f.size)),
-			("flags", JsonOut.strs(f.flags)),
-			("warnings", JsonOut.strs(f.warnings)),
-		]
-		JsonOut.obj(base.concat(Id3.body_pairs(f.body)))
-	}
-
-	body_pairs : Model.Body -> List((Str, Str))
-	body_pairs = |body| match body {
-		Text(vs) => [("type", JsonOut.str("text")), ("values", JsonOut.strs(vs))]
-		UserText({ desc, values }) => [("type", JsonOut.str("user-text")), ("desc", JsonOut.str(desc)), ("values", JsonOut.strs(values))]
-		Comment(n) => [("type", JsonOut.str("comment")), ("lang", JsonOut.str(n.lang)), ("desc", JsonOut.str(n.desc)), ("text", JsonOut.str(n.text))]
-		Lyrics(n) => [("type", JsonOut.str("lyrics")), ("lang", JsonOut.str(n.lang)), ("desc", JsonOut.str(n.desc)), ("text", JsonOut.str(n.text))]
-		Picture(p) => [
-			("type", JsonOut.str("picture")),
-			("mime", JsonOut.str(p.mime)),
-			("picture_type", JsonOut.num(p.kind.to_u64())),
-			("picture_name", JsonOut.str(Names.picture(p.kind))),
-			("desc", JsonOut.str(p.desc)),
-			("data_size", JsonOut.num(p.size)),
-		]
-		Url(u) => [("type", JsonOut.str("url")), ("url", JsonOut.str(u))]
-		UserUrl({ desc, url }) => [("type", JsonOut.str("user-url")), ("desc", JsonOut.str(desc)), ("url", JsonOut.str(url))]
-		Popularimeter(p) => [("type", JsonOut.str("popularimeter")), ("email", JsonOut.str(p.email)), ("rating", JsonOut.num(p.rating.to_u64())), ("count", JsonOut.num(p.count))]
-		Owned(o) => [("type", JsonOut.str("owned")), ("owner", JsonOut.str(o.owner)), ("data_size", JsonOut.num(o.size)), ("preview", JsonOut.str(o.preview))]
-		Object(o) => [("type", JsonOut.str("object")), ("mime", JsonOut.str(o.mime)), ("file", JsonOut.str(o.file)), ("desc", JsonOut.str(o.desc)), ("data_size", JsonOut.num(o.size))]
-		Field(v) => [("type", JsonOut.str("field")), ("values", JsonOut.strs([v]))]
-		Compressed => [("type", JsonOut.str("compressed"))]
-		Encrypted => [("type", JsonOut.str("encrypted"))]
-		Unknown({ preview }) => [("type", JsonOut.str("unknown")), ("preview", JsonOut.str(preview))]
-	}
-
-	## What a field's judgment adds to the JSON: a fix with the raw text and
-	## how, the raw text of an invalid value, or nothing.
-	judged : Model.Field(a) -> [Repaired(Str, Str), Unusable(Str), Fine]
-	judged = |f| match f {
-		Fixed({ raw, how, .. }) => Repaired(raw, Model.fix_name(how))
-		Invalid(raw) => Unusable(raw)
-		_ => Fine
-	}
-
-	clean_json : Model.Clean -> Str
-	clean_json = |c| {
-		s = |key, o| match o {
-			Known(v) => [(key, JsonOut.str(v))]
-			Missing => []
-		}
-		n = |key, o| match o {
-			Known(v) => [(key, JsonOut.num(v))]
-			Missing => []
-		}
-		pairs = s("title", c.title)
-			.concat(s("artist", c.artist))
-			.concat(s("album", c.album))
-			.concat(s("album_artist", c.album_artist))
-			.concat(n("track", Model.number_of(c.track)))
-			.concat(n("track_total", Model.total_of(c.track)))
-			.concat(n("disc", Model.number_of(c.disc)))
-			.concat(n("disc_total", Model.total_of(c.disc)))
-			.concat(s("date", Model.date_text(c)))
-			.concat(n("year", Model.clean_year(c)))
-			.concat(if (c.genres.is_empty()) [] else [("genres", JsonOut.strs(c.genres))])
-			.concat(s("comment", c.comment))
-			.concat(s("bpm", c.bpm))
-			.concat(s("key", c.key))
-			.concat(
-				match c.compilation {
-					Known(v) => [("compilation", JsonOut.bool(v))]
-					Missing => []
-				},
-			)
-			.concat(
-				match c.rating {
-					Known(r) => [("rating", JsonOut.num(Model.rating_value(r).to_u64()))]
-					Missing => []
-				},
-			)
-			.concat(
-				match c.rating {
-					Known(r) => [("stars", JsonOut.num(Model.stars(r).to_u64()))]
-					Missing => []
-				},
-			)
-			.concat(s("composer", c.composer))
-			.concat(s("grouping", c.grouping))
-			.concat(if (c.pictures == 0) [] else [("pictures", JsonOut.num(c.pictures))])
-			.concat(if (c.lyrics) [("lyrics", JsonOut.bool(True))] else [])
-		verdicts = [("date", Id3.judged(c.date)), ("track", Id3.judged(c.track)), ("disc", Id3.judged(c.disc))]
-		fixed = verdicts.keep_oks(|(name, j)| match j { Repaired(raw, how) => Ok(JsonOut.obj([("field", JsonOut.str(name)), ("raw", JsonOut.str(raw)), ("how", JsonOut.str(how))])), _ => Err(None) })
-		invalid = verdicts.keep_oks(|(name, j)| match j { Unusable(raw) => Ok(JsonOut.obj([("field", JsonOut.str(name)), ("raw", JsonOut.str(raw))])), _ => Err(None) })
-		JsonOut.obj(
-			pairs
-				.concat(if (fixed.is_empty()) [] else [("fixed", JsonOut.arr(fixed))])
-				.concat(if (invalid.is_empty()) [] else [("invalid", JsonOut.arr(invalid))]),
-		)
-	}
 }
 
 
@@ -933,22 +747,6 @@ expect {
 }
 
 # ID3v2.2: 3-character IDs, 24-bit sizes, PIC.
-expect {
-	frame = |id, body| id.to_utf8().concat([0, 0, body.len().to_u8_wrap()]).concat(body)
-	frames =
-		frame("TT2", [0].concat("Old Title".to_utf8()))
-			.concat(frame("TP1", [0].concat("Old Artist".to_utf8())))
-			.concat(frame("PIC", [0].concat("JPG".to_utf8()).concat([3, 0, 9, 9])))
-	tag = [0x49, 0x44, 0x33, 2, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames)
-	t = Id3.read(tag)
-	pic = (t.frames.get(2) ?? { id: "", size: 0, flags: [], warnings: [], body: Encrypted })
-	t.kind == Id3v2({ major: 2, revision: 0 })
-		and t.clean.title == Known("Old Title")
-		and t.clean.artist == Known("Old Artist")
-		and pic.body == Picture({ mime: "JPG", kind: 3, desc: "", size: 2, data: [9, 9] })
-		and Id3.cover(tag) == [9, 9]
-}
-
 # ID3v1.1 with a track number and a genre.
 expect {
 	pad = |s, n| s.to_utf8().concat(List.repeat(0, n - s.count_utf8_bytes()))
@@ -985,8 +783,6 @@ expect {
 expect Id3.read([0x49, 0x44, 0x33]).frames == []
 expect Id3.read([0x49, 0x44, 0x33, 3, 0, 0, 0x7F, 0x7F, 0x7F, 0x7F]).warnings != []
 expect Id3.read([0x54, 0x41, 0x47]).kind == Id3v1({ track: False })
-expect Id3.parse([]).starts_with("{\"kind\":\"unknown\"")
-
 # A frame with a junk ID whose size lands on the next frame is kept, and the
 # frames after it are read.
 expect {
@@ -1011,15 +807,6 @@ expect Id3.counter(List.repeat(0xFF, 9)) == U64.highest
 expect Id3.counter([1, 0]) == 256
 
 # An APE tag with a footer and no header still reads as APE.
-expect {
-	item = |key, value| [value.count_utf8_bytes().to_u8_wrap(), 0, 0, 0, 0, 0, 0, 0].concat(key.to_utf8()).concat([0]).concat(value.to_utf8())
-	items = item("Title", "Footer Only")
-	size = items.len() + 32
-	footer = "APETAGEX".to_utf8().concat([0xD0, 0x07, 0, 0, size.to_u8_wrap(), 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]).concat(List.repeat(0, 8))
-	t = Id3.read(items.concat(footer))
-	t.kind == Ape(V2) and t.clean.title == Known("Footer Only")
-}
-
 # Values after the first take its byte order when they have no mark.
 expect Id3.text_values([0xFE, 0xFF, 0, 0x41, 0, 0, 0, 0x42], 1) == ["A", "B"]
 
@@ -1053,13 +840,6 @@ expect {
 }
 
 # A date that isn't one stays out of the clean record, and the JSON names it.
-expect {
-	frame = |id, body| id.to_utf8().concat([0, 0, 0, body.len().to_u8_wrap(), 0, 0]).concat(body)
-	frames = frame("TDRC", [0].concat("2006 / 2016".to_utf8()))
-	t = Id3.read([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames))
-	t.clean.date == Invalid("2006 / 2016") and Id3.parse([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames)).contains("\"invalid\":[{\"field\":\"date\",\"raw\":\"2006 / 2016\"}]")
-}
-
 # ID3v2.3 TYER, TDAT and TIME make one date.
 expect {
 	frame = |id, body| id.to_utf8().concat([0, 0, 0, body.len().to_u8_wrap(), 0, 0]).concat(body)
@@ -1069,13 +849,3 @@ expect {
 }
 
 # A repaired field is in the clean record, and `fixed` names the repair.
-expect {
-	date = Model.date_from(Known("2004"))
-	match date {
-		Known(value) => {
-			json = Id3.clean_json({ ..Model.empty_clean, date: Fixed({ value, raw: "2004\u(0)", how: TrimmedNul }) })
-			json == "{\"date\":\"2004\",\"year\":2004,\"fixed\":[{\"field\":\"date\",\"raw\":\"2004\\u0000\",\"how\":\"trimmed-nul\"}]}"
-		}
-		_ => False
-	}
-}

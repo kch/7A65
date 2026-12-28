@@ -345,30 +345,36 @@ func readFileWith(path string, cover, deep bool) FileResult {
 	// Stat before opening: opening a FIFO blocks until a writer appears.
 	if st, err := os.Stat(path); err != nil {
 		res.Error = err.Error()
+		res.exit = exitNoInput
 		return res
 	} else if !st.Mode().IsRegular() {
 		res.Error = "not a regular file"
+		res.exit = exitNoInput
 		return res
 	}
 	f, err := os.Open(path)
 	if err != nil {
 		res.Error = err.Error()
+		res.exit = exitNoInput
 		return res
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
 		res.Error = err.Error()
+		res.exit = exitIOErr
 		return res
 	}
 	if !st.Mode().IsRegular() {
 		res.Error = "not a regular file"
+		res.exit = exitNoInput
 		return res
 	}
 	res.Size = st.Size()
 	regions, notes, err := findRegions(f, st.Size())
 	if err != nil {
 		res.Error = err.Error()
+		res.exit = exitIOErr
 		return res
 	}
 	res.Notes = notes
@@ -376,6 +382,7 @@ func readFileWith(path string, cover, deep bool) FileResult {
 		mid, err := midTags(f, st.Size(), regions)
 		if err != nil {
 			res.Error = err.Error()
+			res.exit = exitIOErr
 			return res
 		}
 		for _, r := range mid {
@@ -388,6 +395,7 @@ func readFileWith(path string, cover, deep bool) FileResult {
 		t, err := decodeTag(r.Offset, parseRegion(r.Bytes))
 		if err != nil {
 			res.Error = err.Error()
+			res.exit = exitSoftware
 			return res
 		}
 		res.Tags = append(res.Tags, t)

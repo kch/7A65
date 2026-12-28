@@ -11,10 +11,10 @@ typedef struct { void *base; size_t length; } AllocHeader;
 
 static size_t norm_align(size_t a) { return a < sizeof(void *) ? sizeof(void *) : a; }
 
-long id3_live_allocs;
+long tags_live_allocs;
 
 void *roc_alloc(size_t length, size_t alignment) {
-    __atomic_add_fetch(&id3_live_allocs, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&tags_live_allocs, 1, __ATOMIC_RELAXED);
     alignment = norm_align(alignment);
     void *base = malloc(sizeof(AllocHeader) + alignment - 1 + length);
     if (!base) { fputs("roc_alloc: out of memory\n", stderr); exit(1); }
@@ -27,7 +27,7 @@ void *roc_alloc(size_t length, size_t alignment) {
 
 void roc_dealloc(void *ptr, size_t alignment) {
     (void)alignment;
-    if (ptr) { __atomic_sub_fetch(&id3_live_allocs, 1, __ATOMIC_RELAXED); free(((AllocHeader *)ptr - 1)->base); }
+    if (ptr) { __atomic_sub_fetch(&tags_live_allocs, 1, __ATOMIC_RELAXED); free(((AllocHeader *)ptr - 1)->base); }
 }
 
 void *roc_realloc(void *ptr, size_t new_length, size_t alignment) {
@@ -75,7 +75,7 @@ static RocList u8_list(const uint8_t *bytes, size_t len) {
     return l;
 }
 
-uint8_t *id3_parse(const uint8_t *bytes, size_t len, size_t *out_len) {
+uint8_t *tags_parse(const uint8_t *bytes, size_t len, size_t *out_len) {
     RocStr s = roc_parse(u8_list(bytes, len)); // Roc owns the list from here
     const uint8_t *p;
     size_t n;
@@ -87,7 +87,7 @@ uint8_t *id3_parse(const uint8_t *bytes, size_t len, size_t *out_len) {
         n = s.length;
     }
     uint8_t *out = malloc(n ? n : 1);
-    if (!out) { fputs("id3_parse: out of memory\n", stderr); exit(1); }
+    if (!out) { fputs("tags_parse: out of memory\n", stderr); exit(1); }
     memcpy(out, p, n);
     str_decref(s);
     *out_len = n;
@@ -101,11 +101,11 @@ static void u8_list_decref(RocList l) {
     if (p) rc_release(p, sizeof(size_t), sizeof(size_t));
 }
 
-uint8_t *id3_cover(const uint8_t *bytes, size_t len, size_t *out_len) {
+uint8_t *tags_cover(const uint8_t *bytes, size_t len, size_t *out_len) {
     RocList l = roc_cover(u8_list(bytes, len)); // Roc owns the input list from here
     size_t n = l.length;
     uint8_t *out = malloc(n ? n : 1);
-    if (!out) { fputs("id3_cover: out of memory\n", stderr); exit(1); }
+    if (!out) { fputs("tags_cover: out of memory\n", stderr); exit(1); }
     if (n) memcpy(out, l.elements, n);
     u8_list_decref(l);
     *out_len = n;

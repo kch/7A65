@@ -409,6 +409,17 @@ Model :: [].{
 			5
 	}
 
+	## A frame's picture, when it holds one.
+	picture_of : Frame -> Try({ mime : Str, kind : U32, desc : Str, size : U64, data : List(U8) }, [NotPicture])
+	picture_of = |f| match f.body {
+		Picture(p) => Ok(p)
+		_ => Err(NotPicture)
+	}
+
+	## A tag of no known kind, holding the region's size and why.
+	unknown : List(U8), Str -> Tag
+	unknown = |bytes, why| { kind: Unknown, size: bytes.len(), flags: [], warnings: [why], frames: [], clean: Model.empty_clean }
+
 	## A clean record with nothing in it.
 	empty_clean : Clean
 	empty_clean = {

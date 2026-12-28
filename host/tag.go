@@ -16,6 +16,26 @@ type FileResult struct {
 	Notes []string `json:"notes,omitempty"`
 	Error string   `json:"error,omitempty"`
 	Cover []byte   `json:"-"` // the cover image, read only when asked for
+	exit  int      // the BSD exit status the error calls for; 0 when read
+}
+
+// Exit statuses, the BSD sysexits values, the same on macOS and Linux.
+const (
+	exitOK       = 0
+	exitUsage    = 64 // bad arguments
+	exitNoInput  = 66 // a file can't be opened: missing, no permission, not a regular file
+	exitSoftware = 70 // the parser misbehaved; a Roc crash also exits 70
+	exitIOErr    = 74 // reading a file failed partway
+)
+
+// worse is the more serious of two exit statuses: a parser fault over a
+// read error over a file that couldn't be opened.
+func worse(a, b int) int {
+	rank := map[int]int{exitOK: 0, exitNoInput: 1, exitIOErr: 2, exitSoftware: 3}
+	if rank[b] > rank[a] {
+		return b
+	}
+	return a
 }
 
 // Tag is one tag as the Roc parser describes it.

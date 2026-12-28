@@ -1,3 +1,3 @@
-module cdbshell/id3
+module cdbshell/tags
 
 go 1.24

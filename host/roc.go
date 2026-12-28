@@ -18,9 +18,9 @@ func parseRegion(region []byte) []byte {
 	var n C.size_t
 	var p *C.uint8_t
 	if len(region) == 0 {
-		p = C.id3_parse(nil, 0, &n)
+		p = C.tags_parse(nil, 0, &n)
 	} else {
-		p = C.id3_parse((*C.uint8_t)(unsafe.Pointer(&region[0])), C.size_t(len(region)), &n)
+		p = C.tags_parse((*C.uint8_t)(unsafe.Pointer(&region[0])), C.size_t(len(region)), &n)
 	}
 	defer C.free(unsafe.Pointer(p))
 	return C.GoBytes(unsafe.Pointer(p), C.int(n))
@@ -32,7 +32,7 @@ func coverOf(region []byte) []byte {
 		return nil
 	}
 	var n C.size_t
-	p := C.id3_cover((*C.uint8_t)(unsafe.Pointer(&region[0])), C.size_t(len(region)), &n)
+	p := C.tags_cover((*C.uint8_t)(unsafe.Pointer(&region[0])), C.size_t(len(region)), &n)
 	defer C.free(unsafe.Pointer(p))
 	if n == 0 {
 		return nil
@@ -41,4 +41,4 @@ func coverOf(region []byte) []byte {
 }
 
 // liveAllocs counts Roc allocations not yet released, for leak checks.
-func liveAllocs() int64 { return int64(C.id3_live_allocs) }
+func liveAllocs() int64 { return int64(C.tags_live_allocs) }

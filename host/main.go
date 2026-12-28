@@ -1,4 +1,4 @@
-// Command id3 prints every tag in audio files (ID3, APE, Lyrics3, FLAC
+// Command tags prints every tag in audio files (ID3, APE, Lyrics3, FLAC
 // metadata and MP4): colored text on a
 // terminal, JSON lines otherwise. It never writes to the files it reads.
 package main
@@ -15,7 +15,7 @@ import (
 	"strings"
 )
 
-const usage = `usage: id3 [--json | --color] [--brief [--cover]] [--deep] [-j N] [FILE...]
+const usage = `usage: tags [--json | --color] [--brief [--cover]] [--deep] [-j N] [FILE...]
 
 Shows the tags in music files: title, artist, album, track, genre, cover
 and the rest, as you'd see them in iTunes, plus everything else the file
@@ -32,6 +32,10 @@ file.
   --deep    also read the whole file for tags in the middle (joined files)
   -0        file list on stdin is NUL-separated (found by itself too)
   -h        this help
+
+Exit status: 0 when every file was read (with or without tags), 66 when a
+file can't be opened, 74 when reading one fails, 70 on an internal error, 64
+for bad usage.
 
 With no FILE, it reads the list of files from stdin, one per line or
 NUL-separated: fd -e mp3 | id3, or fd -0 -e mp3 | id3.
@@ -54,8 +58,9 @@ func run(args []string, stdout, stderr io.Writer, terminal bool) int {
 	return runWith(args, nil, stdout, stderr, terminal)
 }
 
-// runWith is the whole command; it returns the exit status: 0 when every
-// file was read, 1 when any could not be, 2 for bad usage. With no FILE
+// runWith is the whole command; it returns a BSD exit status: 0 when every
+// file was read, 66 when one couldn't be opened, 74 when reading one failed,
+// 70 when the parser misbehaved, 64 for bad usage; the most serious wins. With no FILE
 // arguments it reads paths from stdin, when stdin is given.
 func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, terminal bool) int {
 	text := terminal
@@ -82,13 +87,13 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, terminal 
 			deep = true
 		case "-j", "--jobs":
 			if i+1 >= len(args) {
-				fmt.Fprintf(stderr, "id3: %s needs a number\n\n%s", a, usage)
-				return 2
+				fmt.Fprintf(stderr, "tags: %s needs a number\n\n%s", a, usage)
+				return exitUsage
 			}
 			n, err := strconv.Atoi(args[i+1])
 			if err != nil || n < 1 {
-				fmt.Fprintf(stderr, "id3: %s needs a number of 1 or more\n\n%s", a, usage)
-				return 2
+				fmt.Fprintf(stderr, "tags: %s needs a number of 1 or more\n\n%s", a, usage)
+				return exitUsage
 			}
 			jobs, i = n, i+1
 		case "--":
@@ -96,8 +101,8 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, terminal 
 			i = len(args)
 		default:
 			if len(a) > 1 && a[0] == '-' {
-				fmt.Fprintf(stderr, "id3: unknown option %s\n\n%s", a, usage)
-				return 2
+				fmt.Fprintf(stderr, "tags: unknown option %s\n\n%s", a, usage)
+				return exitUsage
 			}
 			files = append(files, a)
 		}
@@ -105,23 +110,21 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, terminal 
 	if len(files) == 0 && stdin != nil {
 		listed, err := io.ReadAll(stdin)
 		if err != nil {
-			fmt.Fprintf(stderr, "id3: reading the file list: %v\n", err)
-			return 1
+			fmt.Fprintf(stderr, "tags: reading the file list: %v\n", err)
+			return exitIOErr
 		}
 		files = pathList(listed, nul)
 	}
 	if len(files) == 0 {
 		fmt.Fprint(stderr, usage)
-		return 2
+		return exitUsage
 	}
 	status := 0
 	enc := json.NewEncoder(stdout)
 	enc.SetEscapeHTML(false)
 	withCover := terminal && text && brief && cover
 	for i, r := range readAll(files, jobs, withCover, deep) {
-		if r.Error != "" {
-			status = 1
-		}
+		status = worse(status, r.exit)
 		if text {
 			if i > 0 {
 				fmt.Fprintln(stdout)
@@ -132,8 +135,8 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, terminal 
 				render(stdout, r, true)
 			}
 		} else if err := enc.Encode(r); err != nil {
-			fmt.Fprintf(stderr, "id3: %v\n", err)
-			return 1
+			fmt.Fprintf(stderr, "tags: %v\n", err)
+			return exitIOErr
 		}
 	}
 	return status
@@ -204,8 +207,8 @@ func help(text string, color bool) string {
 	for i, l := range lines {
 		switch {
 		case strings.HasPrefix(l, "usage: "):
-			rest := strings.TrimPrefix(l, "usage: id3")
-			lines[i] = p.dim + "usage: " + p.reset + p.bold + "id3" + p.reset + flagSpans.ReplaceAllString(rest, p.cyan+"$0"+p.reset)
+			rest := strings.TrimPrefix(l, "usage: tags")
+			lines[i] = p.dim + "usage: " + p.reset + p.bold + "tags" + p.reset + flagSpans.ReplaceAllString(rest, p.cyan+"$0"+p.reset)
 		case strings.HasPrefix(l, "  -"):
 			flag, desc, _ := strings.Cut(strings.TrimPrefix(l, "  "), " ")
 			lines[i] = "  " + p.cyan + flag + p.reset + " " + desc

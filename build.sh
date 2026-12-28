@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds id3: checks and tests the Roc parser, regenerates the C glue header,
+# Builds tags: checks and tests the Roc parser, regenerates the C glue header,
 # builds the Roc archive, then the Go binary, and runs the Go tests.
 set -e
 cd "$(dirname "$0")"
@@ -7,6 +7,7 @@ roc check app.roc
 roc test Bytes.roc
 roc test Model.roc
 roc test Id3.roc
+roc test Tags.roc
 roc test Ape.roc
 roc test Lyrics3.roc
 roc test Flac.roc
@@ -25,5 +26,5 @@ cd host
 # Go's build cache doesn't see the Roc archive change, so a generated file
 # carrying its hash makes Go relink when it does.
 printf 'package main\n\nconst rocArchive = "%s"\n' "$(shasum -a 256 "../lib/$target/libapp.a" | cut -c1-16)" > roc_archive.go
-go build -o ../id3 .
+go build -o ../tags .
 go test ./...

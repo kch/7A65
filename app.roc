@@ -1,9 +1,9 @@
 app [parse, cover] { pf: platform "./platform/main.roc" }
 
-import Id3
+import Tags
 
 parse : List(U8) -> Str
-parse = |bytes| Id3.parse(bytes)
+parse = |bytes| Tags.parse(bytes)
 
 cover : List(U8) -> List(U8)
-cover = |bytes| Id3.cover(bytes)
+cover = |bytes| Tags.cover(bytes)

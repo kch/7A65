@@ -1,4 +1,4 @@
-# id3
+# tags
 
 Prints every ID3, APE, Lyrics3 and MP4 tag and FLAC metadata section in audio files. Never writes to the files it reads.
 
@@ -90,7 +90,9 @@ The tag model is Roc; the host is Go.
   its frames and their bodies, and the clean record, with the helpers that
   build it (positions, years, stars, the empty record). Fields that derive from
   others (year from date, stars from rating) are not stored.
-- `Id3.roc` parses one tag region (bytes in) into typed tags and frames and
+- `Tags.roc` picks the reader for a region by its magic, and writes tags out
+  as JSON for the host.
+- `Id3.roc` parses one ID3 region (ID3v2, Enhanced TAG or ID3v1) (bytes in) into typed tags and frames and
   the clean record, and writes them out as JSON. `Ape.roc` and `Lyrics3.roc`
   parse APE and Lyrics3 regions into the same shape. `JsonOut.roc` escapes and
   assembles the JSON; `Names.roc` holds the genre, picture type and
@@ -114,7 +116,7 @@ Needs Roc 0.1.0 (with its source at `~/src/roc` for the C glue spec) and Go.
     ./build.sh
 
 It checks and tests the Roc code, regenerates `glue/roc_platform_abi.h`,
-builds `lib/<target>/libapp.a`, builds `./id3`, and runs the Go tests.
+builds `lib/<target>/libapp.a`, builds `./tags`, and runs the Go tests.
 
 ## Tests
 

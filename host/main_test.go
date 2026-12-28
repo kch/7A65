@@ -311,13 +311,13 @@ func TestDamagedAndMissing(t *testing.T) {
 
 func TestUsage(t *testing.T) {
 	var out, errb bytes.Buffer
-	if code := run([]string{"-h"}, &out, &errb, false); code != 0 || !strings.Contains(out.String(), "usage: id3") {
+	if code := run([]string{"-h"}, &out, &errb, false); code != 0 || !strings.Contains(out.String(), "usage: tags") {
 		t.Errorf("-h: %d %q", code, out.String())
 	}
-	if code := run(nil, &out, &errb, false); code != 2 {
+	if code := run(nil, &out, &errb, false); code != exitUsage {
 		t.Errorf("no files: exit %d", code)
 	}
-	if code := run([]string{filepath.Join(t.TempDir(), "missing.mp3")}, &out, &errb, false); code != 1 {
+	if code := run([]string{filepath.Join(t.TempDir(), "missing.mp3")}, &out, &errb, false); code != exitNoInput {
 		t.Errorf("missing file: exit %d", code)
 	}
 }
