@@ -7,6 +7,9 @@
 ## Frames are one per Vorbis comment, named by its key as stored, and one per
 ## metadata block, named by the block type.
 
+import Bytes
+import Model
+
 Flac :: [].{
 
 	read = |bytes| {
@@ -21,12 +24,12 @@ Flac :: [].{
 		var $pictures = 0
 		var $done = False
 		while !$done and $pos + 4 <= n {
-			head = Flac.byte(bytes, $pos)
+			head = Bytes.byte(bytes, $pos)
 			kind = U8.bitwise_and(head, 0x7F)
 			last = head >= 0x80
-			len = Flac.be24(bytes, $pos + 1)
+			len = Bytes.be24(bytes, $pos + 1)
 			start = $pos + 4
-			room = Flac.sat_sub(n, start)
+			room = Bytes.sat_sub(n, start)
 			data = bytes.sublist({ start, len: U64.min(len, room) })
 			if kind == 127 {
 				$warnings = $warnings.append("invalid block type 127 at byte ${$pos.to_str()}, rest of metadata skipped")
@@ -109,14 +112,14 @@ Flac :: [].{
 		if d.len() < 34 {
 			{ warnings: ["STREAMINFO is ${d.len().to_str()} bytes, not 34"], body: Unknown({ preview: "" }) }
 		} else {
-			b10 = Flac.byte(d, 10).to_u64()
-			b11 = Flac.byte(d, 11).to_u64()
-			b12 = Flac.byte(d, 12).to_u64()
-			b13 = Flac.byte(d, 13).to_u64()
+			b10 = Bytes.byte(d, 10).to_u64()
+			b11 = Bytes.byte(d, 11).to_u64()
+			b12 = Bytes.byte(d, 12).to_u64()
+			b13 = Bytes.byte(d, 13).to_u64()
 			rate = b10 * 4096 + b11 * 16 + b12 // 16
 			channels = (b12 // 2) % 8 + 1
 			bits = (b12 % 2) * 16 + b13 // 16 + 1
-			frames = (b13 % 16) * 4294967296 + Flac.be32(d, 14)
+			frames = (b13 % 16) * 4294967296 + Bytes.be32(d, 14)
 			{
 				warnings: [],
 				body: Text([
@@ -136,8 +139,8 @@ Flac :: [].{
 		n = d.len()
 		var $warnings = []
 		var $comments = []
-		vendor_len = Flac.le32(d, 0)
-		vendor = Flac.utf8(d.sublist({ start: 4, len: vendor_len }))
+		vendor_len = Bytes.le32(d, 0)
+		vendor = Bytes.utf8(d.sublist({ start: 4, len: vendor_len }))
 		if !vendor.ok {
 			$warnings = $warnings.append("vendor string is not valid UTF-8")
 		} else {}
@@ -145,13 +148,13 @@ Flac :: [].{
 		if $pos + 4 > n {
 			{ vendor: vendor.text, comments: [], warnings: $warnings.append("malformed comment block") }
 		} else {
-			count = Flac.le32(d, $pos)
+			count = Bytes.le32(d, $pos)
 			$pos = $pos + 4
 			var $i = 0
 			while $i < count and $pos + 4 <= n {
-				len = Flac.le32(d, $pos)
+				len = Bytes.le32(d, $pos)
 				start = $pos + 4
-				room = Flac.sat_sub(n, start)
+				room = Bytes.sat_sub(n, start)
 				raw = d.sublist({ start, len: U64.min(len, room) })
 				cut = if (len > room) ["comment says ${len.to_str()} bytes, ${room.to_str()} left in the block"] else []
 				$comments = $comments.append(Flac.read_comment(raw, len, cut))
@@ -172,8 +175,8 @@ Flac :: [].{
 			Ok({ before, after }) => { key: before, value: after, warnings: [] }
 			Err(_) => { key: [], value: raw, warnings: ["comment without \"=\""] }
 		}
-		key = Flac.utf8(split.key)
-		value = Flac.utf8(split.value)
+		key = Bytes.utf8(split.key)
+		value = Bytes.utf8(split.value)
 		upper = key.text.with_ascii_uppercased()
 		bad = if (key.ok and value.ok) [] else ["invalid UTF-8"]
 		picture = upper == "COVERART" or upper == "METADATA_BLOCK_PICTURE"
@@ -193,15 +196,15 @@ Flac :: [].{
 	## All lengths are 32-bit big-endian.
 	read_picture = |d| {
 		n = d.len()
-		kind = Flac.be32(d, 0)
-		mime_len = Flac.be32(d, 4)
-		mime = Flac.utf8(d.sublist({ start: 8, len: mime_len }))
+		kind = Bytes.be32(d, 0)
+		mime_len = Bytes.be32(d, 4)
+		mime = Bytes.utf8(d.sublist({ start: 8, len: mime_len }))
 		desc_at = 8 + mime_len
-		desc_len = Flac.be32(d, desc_at)
-		desc = Flac.utf8(d.sublist({ start: desc_at + 4, len: desc_len }))
+		desc_len = Bytes.be32(d, desc_at)
+		desc = Bytes.utf8(d.sublist({ start: desc_at + 4, len: desc_len }))
 		# Width, height, depth and color count sit between description and data.
 		len_at = desc_at + 4 + desc_len + 16
-		size = Flac.be32(d, len_at)
+		size = Bytes.be32(d, len_at)
 		data = d.sublist({ start: len_at + 4, len: size })
 		var $warnings = []
 		if len_at + 4 > n {
@@ -241,8 +244,8 @@ Flac :: [].{
 
 	clean = |comments, pictures| {
 		text = |keys| Flac.joined(comments, keys)
-		track = Flac.position(Flac.first(comments, ["TRACKNUMBER"]))
-		disc = Flac.position(Flac.first(comments, ["DISCNUMBER"]))
+		track = Model.position(Flac.first(comments, ["TRACKNUMBER"]))
+		disc = Model.position(Flac.first(comments, ["DISCNUMBER"]))
 		date = Flac.first(comments, ["DATE", "YEAR"])
 		# RATING has no fixed scale: up to 5 reads as stars, up to 100 as a percentage.
 		rating = match Flac.number(Flac.first(comments, ["RATING"])) {
@@ -328,48 +331,11 @@ Flac :: [].{
 		Missing => fallback
 	}
 
-	## "3/12" as 3 of 12; a plain "3" has no total.
-	position = |text| match text {
-		Missing => { number: Missing, total: Missing }
-		Known(s) => match s.split_first("/") {
-			Ok({ before, after }) => { number: Flac.number(Known(before)), total: Flac.number(Known(after)) }
-			Err(_) => { number: Flac.number(Known(s)), total: Missing }
-		}
-	}
-
-	year_of = |date| {
-		head = date.to_utf8().take_first(4)
-		if (head.len() == 4) Flac.number(Known(Str.from_utf8_lossy(head))) else Missing
-	}
-
-
 	# Bytes
-
-	## Text from bytes, with whether they were valid UTF-8; invalid bytes
-	## read as replacement characters.
-	utf8 = |b| match Str.from_utf8(b) {
-		Ok(text) => { text, ok: True }
-		Err(_) => { text: Str.from_utf8_lossy(b), ok: False }
-	}
 
 	## Printable ASCII as text, else nothing: an APPLICATION block's ID.
 	peek = |d|
 		if (d.all(|x| x >= 0x20 and x < 0x7F)) Str.from_utf8_lossy(d) else ""
-
-	byte : List(U8), U64 -> U8
-	byte = |b, i| b.get(i) ?? 0
-
-	be24 : List(U8), U64 -> U64
-	be24 = |b, i| [0, 1, 2].fold(0, |acc, k| acc * 256 + Flac.byte(b, i + k).to_u64())
-
-	be32 : List(U8), U64 -> U64
-	be32 = |b, i| [0, 1, 2, 3].fold(0, |acc, k| acc * 256 + Flac.byte(b, i + k).to_u64())
-
-	le32 : List(U8), U64 -> U64
-	le32 = |b, i| [3, 2, 1, 0].fold(0, |acc, k| acc * 256 + Flac.byte(b, i + k).to_u64())
-
-	sat_sub : U64, U64 -> U64
-	sat_sub = |a, b| if (a > b) a - b else 0
 
 	# Fixtures for the tests, from synthetic text.
 

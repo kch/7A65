@@ -5,7 +5,7 @@
 ## "LYRICSBEGIN", fields, a 6-digit size and "LYRICS200", where a field is a
 ## 3-character ID, a 5-digit size and the data. Text is Latin-1.
 
-import Ape
+import Bytes
 
 Lyrics3 :: [].{
 
@@ -19,13 +19,13 @@ Lyrics3 :: [].{
 				size: n,
 				flags: [],
 				warnings: [],
-				frames: [{ id: "LYR", size: lyrics.len(), flags: [], warnings: [], body: Text([Ape.latin1(lyrics)]) }],
-				clean: Lyrics3.clean([{ id: "LYR", value: Ape.latin1(lyrics) }]),
+				frames: [{ id: "LYR", size: lyrics.len(), flags: [], warnings: [], body: Text([Bytes.latin1(lyrics)]) }],
+				clean: Lyrics3.clean([{ id: "LYR", value: Bytes.latin1(lyrics) }]),
 			}
 		} else {
 			v2 = n >= 26 and bytes.sublist({ start: n - 9, len: 9 }) == "LYRICS200".to_utf8()
 			end = if (v2) n - 15 else n
-			walked = Lyrics3.read_fields(bytes.sublist({ start: 11, len: Ape.sat_sub(end, 11) }))
+			walked = Lyrics3.read_fields(bytes.sublist({ start: 11, len: Bytes.sat_sub(end, 11) }))
 			var $warnings = []
 			if !v2 {
 				$warnings = $warnings.append("no LYRICS200 or LYRICSEND at the end")
@@ -54,9 +54,9 @@ Lyrics3 :: [].{
 			id_bytes = d.sublist({ start: $pos, len: 3 })
 			match Lyrics3.digits(d.sublist({ start: $pos + 3, len: 5 })) {
 				Ok(size) if $pos + 8 <= n => {
-					id = Ape.latin1(id_bytes)
+					id = Bytes.latin1(id_bytes)
 					room = n - ($pos + 8)
-					value = Ape.latin1(d.sublist({ start: $pos + 8, len: U64.min(size, room) }))
+					value = Bytes.latin1(d.sublist({ start: $pos + 8, len: U64.min(size, room) }))
 					notes = if (size > room) ["field says ${size.to_str()} bytes, ${room.to_str()} left in tag"] else []
 					$frames = $frames.append({ id, size, flags: [], warnings: notes, body: Text([value]) })
 					$fields = $fields.append({ id, value })

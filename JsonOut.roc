@@ -1,5 +1,7 @@
 ## Building JSON text. The Go host decodes what these produce, so every
 ## string goes through `str`, which escapes it.
+import Bytes
+
 JsonOut :: [].{
 
 	## A quoted, escaped JSON string.
@@ -19,7 +21,7 @@ JsonOut :: [].{
 			} else if b == 0x09 {
 				$out = $out.append(0x5C).append(0x74)
 			} else if b < 0x20 or b == 0x7F {
-				$out = $out.concat("\\u00".to_utf8()).concat(JsonOut.hex_byte(b).to_utf8())
+				$out = $out.concat("\\u00".to_utf8()).concat(Bytes.hex_byte(b).to_utf8())
 			} else {
 				$out = $out.append(b)
 			}
@@ -48,15 +50,6 @@ JsonOut :: [].{
 		fields = pairs.map(|(k, v)| "${JsonOut.str(k)}:${v}")
 		"{${Str.join_with(fields, ",")}}"
 	}
-
-	## Two lowercase hex digits.
-	hex_byte : U8 -> Str
-	hex_byte = |b| {
-		digits = "0123456789abcdef".to_utf8()
-		hi = digits.get(U8.shr_zf_wrap(b, 4).to_u64()) ?? 0x30
-		lo = digits.get(U8.bitwise_and(b, 0x0F).to_u64()) ?? 0x30
-		Str.from_utf8_lossy([hi, lo])
-	}
 }
 
 expect JsonOut.str("a\"b\\c") == "\"a\\\"b\\\\c\""
@@ -65,4 +58,4 @@ expect JsonOut.str("\u(01)") == "\"\\u0001\""
 expect JsonOut.str("caf\u(e9)") == "\"caf\u(e9)\""
 expect JsonOut.obj([("a", "1"), ("b", JsonOut.str("x"))]) == "{\"a\":1,\"b\":\"x\"}"
 expect JsonOut.strs(["x", "y"]) == "[\"x\",\"y\"]"
-expect JsonOut.hex_byte(0xAF) == "af"
+expect Bytes.hex_byte(0xAF) == "af"

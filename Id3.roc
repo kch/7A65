@@ -7,6 +7,7 @@
 ## frame, and parsing goes on with the next one.
 
 import Ape
+import Bytes
 import Flac
 import JsonOut
 import Lyrics3
@@ -56,7 +57,7 @@ Id3 :: [].{
 			flags: [],
 			warnings: ["region does not start with an ID3 or TAG header"],
 			frames: [],
-			clean: Id3.empty_clean,
+			clean: Model.empty_clean,
 		}
 	}
 
@@ -64,11 +65,11 @@ Id3 :: [].{
 
 	read_v2 : List(U8) -> Model.Tag
 	read_v2 = |raw| {
-		major = Id3.byte(raw, 3)
-		revision = Id3.byte(raw, 4)
-		f = Id3.byte(raw, 5)
+		major = Bytes.byte(raw, 3)
+		revision = Bytes.byte(raw, 4)
+		f = Bytes.byte(raw, 5)
 		declared = Id3.syncsafe(raw, 6)
-		available = Id3.sat_sub(raw.len(), 10)
+		available = Bytes.sat_sub(raw.len(), 10)
 		stored = raw.sublist({ start: 10, len: U64.min(declared, available) })
 		var $warnings = []
 		if declared > available {
@@ -85,7 +86,7 @@ Id3 :: [].{
 				flags,
 				warnings: $warnings.append("unsupported ID3v2 version, frames not read"),
 				frames: [],
-				clean: Id3.empty_clean,
+				clean: Model.empty_clean,
 			}
 		} else if major == 2 and Id3.flag_set(f, 0x40) {
 			{
@@ -94,14 +95,14 @@ Id3 :: [].{
 				flags,
 				warnings: $warnings.append("compressed ID3v2.2 tag, frames not read"),
 				frames: [],
-				clean: Id3.empty_clean,
+				clean: Model.empty_clean,
 			}
 		} else {
 			# ID3v2.2 and 2.3 unsynchronise the whole tag; ID3v2.4 does it per frame.
 			body = if (tag_unsync and major < 4) Id3.resync(stored) else stored
 			start =
 				if (major == 3 and Id3.flag_set(f, 0x40))
-					4 + Id3.be32(body, 0)
+					4 + Bytes.be32(body, 0)
 				else if (major == 4 and Id3.flag_set(f, 0x40))
 					Id3.syncsafe(body, 0)
 				else
@@ -150,9 +151,9 @@ Id3 :: [].{
 		var $warnings = []
 		var $done = False
 		while !$done and $pos + header <= n {
-			if Id3.byte(body, $pos) == 0 {
+			if Bytes.byte(body, $pos) == 0 {
 				$done = True
-			} else if Id3.byte(body, $pos) == 0xFF and Id3.byte(body, $pos + 1) >= 0xE0 {
+			} else if Bytes.byte(body, $pos) == 0xFF and Bytes.byte(body, $pos + 1) >= 0xE0 {
 				# MPEG frame sync: the audio starts here, inside the tag's declared size.
 				$warnings = $warnings.append("audio starts at byte ${$pos.to_str()}, inside the tag's declared size")
 				$done = True
@@ -160,13 +161,13 @@ Id3 :: [].{
 				$warnings = $warnings.append("unreadable frame ID at byte ${$pos.to_str()}, rest of tag skipped")
 				$done = True
 			} else {
-				id = Id3.latin1(body.sublist({ start: $pos, len: id_len }))
+				id = Bytes.latin1(body.sublist({ start: $pos, len: id_len }))
 				odd_id = !Id3.valid_id(body.sublist({ start: $pos, len: id_len }))
 				size = Id3.frame_size(body, $pos, major)
-				f1 = if (major == 2) 0 else Id3.byte(body, $pos + 8)
-				f2 = if (major == 2) 0 else Id3.byte(body, $pos + 9)
+				f1 = if (major == 2) 0 else Bytes.byte(body, $pos + 8)
+				f2 = if (major == 2) 0 else Bytes.byte(body, $pos + 9)
 				data_start = $pos + header
-				room = Id3.sat_sub(n, data_start)
+				room = Bytes.sat_sub(n, data_start)
 				data = body.sublist({ start: data_start, len: U64.min(size, room) })
 				parsed = Id3.read_frame(major, id, size, f1, f2, data, tag_unsync)
 				frame = if (odd_id) { ..parsed, warnings: parsed.warnings.append("unreadable frame ID, kept because its size lands on the next frame") } else parsed
@@ -186,9 +187,9 @@ Id3 :: [].{
 	frame_size : List(U8), U64, U8 -> U64
 	frame_size = |body, pos, major|
 		if (major == 2)
-			Id3.be24(body, pos + 3)
+			Bytes.be24(body, pos + 3)
 		else if (major == 3)
-			Id3.be32(body, pos + 4)
+			Bytes.be32(body, pos + 4)
 		else
 			Id3.v24_frame_size(body, pos)
 
@@ -205,7 +206,7 @@ Id3 :: [].{
 		} else if next + id_len > body.len() {
 			False
 		} else {
-			Id3.byte(body, next) == 0 or Id3.valid_id(body.sublist({ start: next, len: id_len }))
+			Bytes.byte(body, next) == 0 or Id3.valid_id(body.sublist({ start: next, len: id_len }))
 		}
 	}
 
@@ -215,8 +216,8 @@ Id3 :: [].{
 	v24_frame_size : List(U8), U64 -> U64
 	v24_frame_size = |body, pos| {
 		safe = Id3.syncsafe(body, pos + 4)
-		plain = Id3.be32(body, pos + 4)
-		top_bit = [4, 5, 6, 7].any(|k| Id3.byte(body, pos + k) >= 0x80)
+		plain = Bytes.be32(body, pos + 4)
+		top_bit = [4, 5, 6, 7].any(|k| Bytes.byte(body, pos + k) >= 0x80)
 		if (safe == plain)
 			safe
 		else if (top_bit)
@@ -236,7 +237,7 @@ Id3 :: [].{
 			True
 		else if (p > n)
 			False
-		else if (Id3.byte(body, p) == 0)
+		else if (Bytes.byte(body, p) == 0)
 			True
 		else
 			p + 4 <= n and Id3.valid_id(body.sublist({ start: p, len: 4 }))
@@ -328,19 +329,19 @@ Id3 :: [].{
 	read_body : U8, Str, List(U8) -> Model.Body
 	read_body = |major, raw_id, d| {
 		id = if (major == 2) Names.v23_id(raw_id) else raw_id
-		enc = Id3.byte(d, 0)
+		enc = Bytes.byte(d, 0)
 		if raw_id == "PIC" {
 			# ID3v2.2 pictures name the format in 3 bytes instead of a MIME type.
-			format = Id3.latin1(d.sublist({ start: 1, len: 3 }))
+			format = Bytes.latin1(d.sublist({ start: 1, len: 3 }))
 			desc = Id3.take_term(d, 5, enc)
-			Picture({ mime: format, kind: Id3.byte(d, 4), desc: Id3.decode(desc.value, enc), size: Id3.sat_sub(d.len(), desc.next), data: d.drop_first(desc.next) })
+			Picture({ mime: format, kind: Bytes.byte(d, 4), desc: Id3.decode(desc.value, enc), size: Bytes.sat_sub(d.len(), desc.next), data: d.drop_first(desc.next) })
 		} else if id == "TXXX" {
 			desc = Id3.take_term(d, 1, enc)
 			UserText({ desc: Id3.decode(desc.value, enc), values: Id3.text_values(d.drop_first(desc.next), enc) })
 		} else if id.starts_with("T") {
 			Text(Id3.text_values(d.drop_first(1), enc))
 		} else if id == "COMM" or id == "USLT" {
-			lang = Id3.latin1(d.sublist({ start: 1, len: 3 }))
+			lang = Bytes.latin1(d.sublist({ start: 1, len: 3 }))
 			desc = Id3.take_term(d, 4, enc)
 			text = Id3.take_term(d, desc.next, enc)
 			note = { lang, desc: Id3.decode(desc.value, enc), text: Id3.decode(text.value, enc) }
@@ -348,26 +349,26 @@ Id3 :: [].{
 		} else if id == "APIC" {
 			mime = Id3.take_term(d, 1, 0)
 			desc = Id3.take_term(d, mime.next + 1, enc)
-			Picture({ mime: Id3.latin1(mime.value), kind: Id3.byte(d, mime.next), desc: Id3.decode(desc.value, enc), size: Id3.sat_sub(d.len(), desc.next), data: d.drop_first(desc.next) })
+			Picture({ mime: Bytes.latin1(mime.value), kind: Bytes.byte(d, mime.next), desc: Id3.decode(desc.value, enc), size: Bytes.sat_sub(d.len(), desc.next), data: d.drop_first(desc.next) })
 		} else if id == "WXXX" {
 			desc = Id3.take_term(d, 1, enc)
 			url = Id3.take_term(d, desc.next, 0)
-			UserUrl({ desc: Id3.decode(desc.value, enc), url: Id3.latin1(url.value) })
+			UserUrl({ desc: Id3.decode(desc.value, enc), url: Bytes.latin1(url.value) })
 		} else if id.starts_with("W") {
-			Url(Id3.latin1(Id3.take_term(d, 0, 0).value))
+			Url(Bytes.latin1(Id3.take_term(d, 0, 0).value))
 		} else if id == "POPM" {
 			email = Id3.take_term(d, 0, 0)
 			counter = d.drop_first(email.next + 1)
-			Popularimeter({ email: Id3.latin1(email.value), rating: Id3.byte(d, email.next), count: counter.fold(0, |acc, b| acc * 256 + b.to_u64()) })
+			Popularimeter({ email: Bytes.latin1(email.value), rating: Bytes.byte(d, email.next), count: counter.fold(0, |acc, b| acc * 256 + b.to_u64()) })
 		} else if id == "UFID" or id == "PRIV" {
 			owner = Id3.take_term(d, 0, 0)
 			rest = d.drop_first(owner.next)
-			Owned({ owner: Id3.latin1(owner.value), size: rest.len(), preview: Id3.peek(rest) })
+			Owned({ owner: Bytes.latin1(owner.value), size: rest.len(), preview: Id3.peek(rest) })
 		} else if id == "GEOB" {
 			mime = Id3.take_term(d, 1, 0)
 			file = Id3.take_term(d, mime.next, enc)
 			desc = Id3.take_term(d, file.next, enc)
-			Object({ mime: Id3.latin1(mime.value), file: Id3.decode(file.value, enc), desc: Id3.decode(desc.value, enc), size: Id3.sat_sub(d.len(), desc.next) })
+			Object({ mime: Bytes.latin1(mime.value), file: Id3.decode(file.value, enc), desc: Id3.decode(desc.value, enc), size: Bytes.sat_sub(d.len(), desc.next) })
 		} else {
 			Unknown({ preview: Id3.peek(d) })
 		}
@@ -377,14 +378,14 @@ Id3 :: [].{
 
 	read_v1 : List(U8) -> Model.Tag
 	read_v1 = |b| {
-		v11 = b.len() >= 128 and Id3.byte(b, 125) == 0 and Id3.byte(b, 126) != 0
+		v11 = b.len() >= 128 and Bytes.byte(b, 125) == 0 and Bytes.byte(b, 126) != 0
 		title = Id3.v1_text(b, 3, 30)
 		artist = Id3.v1_text(b, 33, 30)
 		album = Id3.v1_text(b, 63, 30)
 		year = Id3.v1_text(b, 93, 4)
 		comment = Id3.v1_text(b, 97, if (v11) 28 else 30)
-		track = Id3.byte(b, 126).to_u64()
-		genre_number = Id3.byte(b, 127).to_u64()
+		track = Bytes.byte(b, 126).to_u64()
+		genre_number = Bytes.byte(b, 127).to_u64()
 		genre = if (genre_number == 255) "" else Names.genre(genre_number) ?? "Unknown (${genre_number.to_str()})"
 		field = |id, value| { id, size: 0, flags: [], warnings: [], body: Field(value) }
 		frames =
@@ -402,12 +403,12 @@ Id3 :: [].{
 			warnings: $warnings,
 			frames,
 			clean: {
-				..Id3.empty_clean,
-				title: Id3.known_text(title),
-				artist: Id3.known_text(artist),
-				album: Id3.known_text(album),
-				date: Id3.known_text(year),
-				comment: Id3.known_text(comment),
+				..Model.empty_clean,
+				title: Model.text(title),
+				artist: Model.text(artist),
+				album: Model.text(album),
+				date: Model.text(year),
+				comment: Model.text(comment),
 				track: { number: if (v11) Known(track) else Missing, total: Missing },
 				genres: if (genre == "") [] else [genre],
 			},
@@ -421,7 +422,7 @@ Id3 :: [].{
 		title = Id3.v1_text(b, 4, 60)
 		artist = Id3.v1_text(b, 64, 60)
 		album = Id3.v1_text(b, 124, 60)
-		speed = match Id3.byte(b, 184) {
+		speed = match Bytes.byte(b, 184) {
 			1 => "slow"
 			2 => "medium"
 			3 => "fast"
@@ -447,10 +448,10 @@ Id3 :: [].{
 				field("end", end),
 			],
 			clean: {
-				..Id3.empty_clean,
-				title: Id3.known_text(title),
-				artist: Id3.known_text(artist),
-				album: Id3.known_text(album),
+				..Model.empty_clean,
+				title: Model.text(title),
+				artist: Model.text(artist),
+				album: Model.text(album),
 				genres: if (genre == "") [] else [genre],
 			},
 		}
@@ -460,37 +461,16 @@ Id3 :: [].{
 	v1_text : List(U8), U64, U64 -> Str
 	v1_text = |b, start, len| {
 		field = b.sublist({ start, len })
-		Id3.latin1(field.keep_until(|x| x == 0)).trim_end()
+		Bytes.latin1(field.keep_until(|x| x == 0)).trim_end()
 	}
 
 	# The clean record
 
-	empty_clean : Model.Clean
-	empty_clean = {
-		title: Missing,
-		artist: Missing,
-		album: Missing,
-		album_artist: Missing,
-		track: { number: Missing, total: Missing },
-		disc: { number: Missing, total: Missing },
-		date: Missing,
-		genres: [],
-		comment: Missing,
-		bpm: Missing,
-		key: Missing,
-		compilation: Missing,
-		rating: Missing,
-		composer: Missing,
-		grouping: Missing,
-		pictures: 0,
-		lyrics: False,
-	}
-
 	clean_v2 : List(Model.Frame) -> Model.Clean
 	clean_v2 = |frames| {
 		text = |ids| Id3.first_text(frames, ids)
-		track = Id3.position(text(["TRCK", "TRK"]))
-		disc = Id3.position(text(["TPOS", "TPA"]))
+		track = Model.position(text(["TRCK", "TRK"]))
+		disc = Model.position(text(["TPOS", "TPA"]))
 		date = Id3.date_of(frames)
 		rating = Id3.first_rating(frames)
 		{
@@ -548,19 +528,6 @@ Id3 :: [].{
 		$found
 	}
 
-	## "3/12" as track 3 of 12. Either half may be missing.
-	position : Model.Opt(Str) -> { number : Model.Opt(U64), total : Model.Opt(U64) }
-	position = |text| match text {
-		Missing => { number: Missing, total: Missing }
-		Known(s) => {
-			(a, b) = match s.split_first("/") {
-				Ok({ before, after }) => (before, after)
-				Err(_) => (s, "")
-			}
-			{ number: Id3.known_num(a), total: Id3.known_num(b) }
-		}
-	}
-
 	## TDRC in ID3v2.4; TYER with TDAT (DDMM) in ID3v2.3 and 2.2.
 	date_of : List(Model.Frame) -> Model.Opt(Str)
 	date_of = |frames| match Id3.first_text(frames, ["TDRC"]) {
@@ -577,12 +544,6 @@ Id3 :: [].{
 				_ => Known(year)
 			}
 		}
-	}
-
-	year_of : Str -> Model.Opt(U64)
-	year_of = |date| {
-		head = date.to_utf8().take_first(4)
-		if (head.len() == 4) Id3.known_num(Str.from_utf8_lossy(head)) else Missing
 	}
 
 	## Genre names from TCON. "(13)" and "13" are ID3v1 genre numbers, "(RX)"
@@ -690,42 +651,6 @@ Id3 :: [].{
 		$found
 	}
 
-	## Stars from a rating on any scale. A percentage rounds to the nearest
-	## fifth; a star count past 5 gives none.
-	rating_stars : Model.Rating -> Model.Opt(U8)
-	rating_stars = |r| match r {
-		Popm(p) => Known(Id3.stars(p))
-		Stars(n) => if (n <= 5) Known(n) else Missing
-		Percent(p) => if (p <= 100) Known((p + 10) // 20) else Missing
-	}
-
-	## Stars from a POPM rating, on the scale Windows Media Player writes:
-	## 1, 64, 128, 196 and 255 for one to five stars.
-	stars : U8 -> U8
-	stars = |r| {
-		if (r == 0)
-			0
-		else if (r < 64)
-			1
-		else if (r < 128)
-			2
-		else if (r < 196)
-			3
-		else if (r < 255)
-			4
-		else
-			5
-	}
-
-	known_text : Str -> Model.Opt(Str)
-	known_text = |s| if (s.trim() == "") Missing else Known(s.trim())
-
-	known_num : Str -> Model.Opt(U64)
-	known_num = |s| match U64.from_str(s.trim()) {
-		Ok(n) => Known(n)
-		Err(_) => Missing
-	}
-
 	# Text
 
 	## The values of a text frame: one per terminator-separated string, with
@@ -755,13 +680,13 @@ Id3 :: [].{
 			var $end = n
 			while $end == n and (if (wide) $i + 1 < n else $i < n) {
 				if wide {
-					if Id3.byte(d, $i) == 0 and Id3.byte(d, $i + 1) == 0 {
+					if Bytes.byte(d, $i) == 0 and Bytes.byte(d, $i + 1) == 0 {
 						$end = $i
 					} else {
 						$i = $i + 2
 					}
 				} else {
-					if Id3.byte(d, $i) == 0 {
+					if Bytes.byte(d, $i) == 0 {
 						$end = $i
 					} else {
 						$i = $i + 1
@@ -779,7 +704,7 @@ Id3 :: [].{
 	decode : List(U8), U8 -> Str
 	decode = |b, enc| {
 		if (enc == 0)
-			Id3.latin1(b)
+			Bytes.latin1(b)
 		else if (enc == 1)
 			match Str.from_utf16_bom_lossy(b) {
 				Ok(s) => s
@@ -791,21 +716,6 @@ Id3 :: [].{
 			Str.from_utf8_lossy(b)
 	}
 
-	## Latin-1 bytes are the first 256 code points, so each byte above 0x7F
-	## becomes two UTF-8 bytes.
-	latin1 : List(U8) -> Str
-	latin1 = |b| {
-		var $out = List.with_capacity(b.len())
-		for x in b {
-			if x < 0x80 {
-				$out = $out.append(x)
-			} else {
-				$out = $out.append(U8.bitwise_or(0xC0, U8.shr_zf_wrap(x, 6))).append(U8.bitwise_or(0x80, U8.bitwise_and(x, 0x3F)))
-			}
-		}
-		Str.from_utf8_lossy($out)
-	}
-
 	## Printable ASCII as text, anything else as the first 16 bytes in hex.
 	peek : List(U8) -> Str
 	peek = |d| {
@@ -814,25 +724,16 @@ Id3 :: [].{
 			text = Str.from_utf8_lossy(head)
 			if (d.len() > 32) "${text}..." else text
 		} else {
-			hex = Str.join_with(d.take_first(16).map(JsonOut.hex_byte), " ")
+			hex = Str.join_with(d.take_first(16).map(Bytes.hex_byte), " ")
 			if (d.len() > 16) "${hex} ..." else hex
 		}
 	}
 
 	# Bytes
 
-	byte : List(U8), U64 -> U8
-	byte = |b, i| b.get(i) ?? 0
-
-	be24 : List(U8), U64 -> U64
-	be24 = |b, i| [0, 1, 2].fold(0, |acc, k| acc * 256 + Id3.byte(b, i + k).to_u64())
-
-	be32 : List(U8), U64 -> U64
-	be32 = |b, i| [0, 1, 2, 3].fold(0, |acc, k| acc * 256 + Id3.byte(b, i + k).to_u64())
-
 	## Four bytes of seven bits each, top bits ignored.
 	syncsafe : List(U8), U64 -> U64
-	syncsafe = |b, i| [0, 1, 2, 3].fold(0, |acc, k| acc * 128 + U8.bitwise_and(Id3.byte(b, i + k), 0x7F).to_u64())
+	syncsafe = |b, i| [0, 1, 2, 3].fold(0, |acc, k| acc * 128 + U8.bitwise_and(Bytes.byte(b, i + k), 0x7F).to_u64())
 
 	## Undoes unsynchronization: every 0xFF 0x00 pair loses its 0x00.
 	resync : List(U8) -> List(U8)
@@ -856,9 +757,6 @@ Id3 :: [].{
 
 	flag_set : U8, U8 -> Bool
 	flag_set = |flags, bit| U8.bitwise_and(flags, bit) != 0
-
-	sat_sub : U64, U64 -> U64
-	sat_sub = |a, b| if (a > b) a - b else 0
 
 	# JSON
 
@@ -895,13 +793,6 @@ Id3 :: [].{
 		Lyrics3({ version }) => version.to_str()
 		Flac => ""
 		Unknown => ""
-	}
-
-	## The year a clean record's date starts with.
-	clean_year : Model.Clean -> Model.Opt(U64)
-	clean_year = |c| match c.date {
-		Known(d) => Id3.year_of(d)
-		Missing => Missing
 	}
 
 	frame_json : Model.Frame -> Str
@@ -959,7 +850,7 @@ Id3 :: [].{
 			.concat(n("disc", c.disc.number))
 			.concat(n("disc_total", c.disc.total))
 			.concat(s("date", c.date))
-			.concat(n("year", Id3.clean_year(c)))
+			.concat(n("year", Model.year(c)))
 			.concat(if (c.genres.is_empty()) [] else [("genres", JsonOut.strs(c.genres))])
 			.concat(s("comment", c.comment))
 			.concat(s("bpm", c.bpm))
@@ -978,7 +869,7 @@ Id3 :: [].{
 			)
 			.concat(
 				match c.rating {
-					Known(r) => match Id3.rating_stars(r) {
+					Known(r) => match Model.stars(r) {
 						Known(count) => [("stars", JsonOut.num(count.to_u64()))]
 						Missing => []
 					}
@@ -998,7 +889,7 @@ Id3 :: [].{
 
 expect Id3.resync([0xFF, 0x00, 0xE0, 0x01, 0xFF, 0x00, 0x00]) == [0xFF, 0xE0, 0x01, 0xFF, 0x00]
 expect Id3.syncsafe([0x00, 0x00, 0x02, 0x01], 0) == 257
-expect Id3.latin1([0x63, 0x61, 0x66, 0xE9]) == "caf\u(e9)"
+expect Bytes.latin1([0x63, 0x61, 0x66, 0xE9]) == "caf\u(e9)"
 expect Id3.take_term([0x61, 0x00, 0x62], 0, 0) == { value: [0x61], next: 2 }
 expect Id3.take_term([0x61, 0x00, 0x00, 0x62, 0x00, 0x00], 0, 2) == { value: [0x61, 0x00, 0x00, 0x62], next: 6 }
 expect Id3.take_term([0x61], 5, 0) == { value: [], next: 1 }
@@ -1009,7 +900,7 @@ expect Id3.genre_names("13") == ["Pop"]
 expect Id3.genre_names("((Weird)") == ["(Weird)"]
 expect Id3.genre_names("(RX)(CR)") == ["Remix", "Cover"]
 expect Id3.genre_names("Shoegaze") == ["Shoegaze"]
-expect Id3.stars(196) == 4
+expect Model.popm_stars(196) == 4
 expect Id3.peek([0x01, 0x02]) == "01 02"
 expect Id3.peek("abc".to_utf8()) == "abc"
 
@@ -1043,7 +934,7 @@ expect {
 		and c.genres == ["Rock"]
 		and c.comment == Known("a note")
 		and c.date == Known("1999-12-24")
-		and Id3.clean_year(c) == Known(1999)
+		and Model.year(c) == Known(1999)
 		and c.rating == Known(Popm(196))
 		and c.rating == Known(Popm(196))
 		and (t.frames.get(9) ?? { id: "", size: 0, flags: [], warnings: [], body: Encrypted }).body == Picture({ mime: "image/png", kind: 3, desc: "front", size: 4, data: [1, 2, 3, 4] })
@@ -1068,7 +959,7 @@ expect {
 	t.kind == Id3v2({ major: 4, revision: 0 })
 		and t.clean.artist == Known("One; Two")
 		and t.clean.date == Known("2001-02-03")
-		and Id3.clean_year(t.clean) == Known(2001)
+		and Model.year(t.clean) == Known(2001)
 		and t.clean.genres == ["Pop", "Synth"]
 		and txxx.flags == ["unsynchronized", "data-length"]
 		and txxx.body == UserText({ desc: "a\u(ff)\u(e0)", values: [] })
@@ -1105,7 +996,7 @@ expect {
 	t.kind == Id3v1({ track: True })
 		and t.clean.title == Known("Short Title")
 		and t.clean.track.number == Known(7)
-		and Id3.clean_year(t.clean) == Known(1987)
+		and Model.year(t.clean) == Known(1987)
 		and t.clean.genres == ["Rock"]
 }
 

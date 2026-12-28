@@ -4,6 +4,8 @@
 set -e
 cd "$(dirname "$0")"
 roc check app.roc
+roc test Bytes.roc
+roc test Model.roc
 roc test Id3.roc
 roc test Ape.roc
 roc test Lyrics3.roc

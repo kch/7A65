@@ -9,22 +9,24 @@
 ## A binary item is an "unknown" frame flagged "binary", with its size and a
 ## short preview. An external locator is a "url" frame flagged "external".
 
+import Bytes
 import JsonOut
+import Model
 
 Ape :: [].{
 
 	read = |bytes| {
 		n = bytes.len()
-		has_header = Ape.magic_at(bytes, 0) and Ape.flag(Ape.le32(bytes, 20), 29)
-		has_footer = n >= (if (has_header) 64 else 32) and Ape.magic_at(bytes, n - 32) and !Ape.flag(Ape.le32(bytes, n - 12), 29)
+		has_header = Ape.magic_at(bytes, 0) and Ape.flag(Bytes.le32(bytes, 20), 29)
+		has_footer = n >= (if (has_header) 64 else 32) and Ape.magic_at(bytes, n - 32) and !Ape.flag(Bytes.le32(bytes, n - 12), 29)
 		at = if (has_footer) n - 32 else 0
-		number = Ape.le32(bytes, at + 8)
-		declared = Ape.le32(bytes, at + 12)
-		count = Ape.le32(bytes, at + 16)
-		tag_flags = Ape.le32(bytes, at + 20)
+		number = Bytes.le32(bytes, at + 8)
+		declared = Bytes.le32(bytes, at + 12)
+		count = Bytes.le32(bytes, at + 16)
+		tag_flags = Bytes.le32(bytes, at + 20)
 		start = if (has_header) 32 else 0
 		end = if (has_footer) n - 32 else n
-		walked = Ape.read_items(bytes.sublist({ start, len: Ape.sat_sub(end, start) }), count, number)
+		walked = Ape.read_items(bytes.sublist({ start, len: Bytes.sat_sub(end, start) }), count, number)
 		var $flags = []
 		if has_header {
 			$flags = $flags.append("header")
@@ -41,7 +43,7 @@ Ape :: [].{
 		} else if number != 1000 and number != 2000 {
 			$warnings = $warnings.append("unknown APE version ${number.to_str()}, read as version 2")
 		} else {}
-		expected = Ape.sat_sub(end, start) + (if (has_footer) 32 else 0)
+		expected = Bytes.sat_sub(end, start) + (if (has_footer) 32 else 0)
 		if n >= 32 and declared != expected {
 			$warnings = $warnings.append("tag says ${declared.to_str()} bytes, region holds ${expected.to_str()}")
 		} else {}
@@ -65,8 +67,8 @@ Ape :: [].{
 		var $warnings = []
 		var $done = False
 		while !$done and $seen < count and $pos + 8 < n {
-			size = Ape.le32(d, $pos)
-			item_flags = Ape.le32(d, $pos + 4)
+			size = Bytes.le32(d, $pos)
+			item_flags = Bytes.le32(d, $pos + 4)
 			key_start = $pos + 8
 			# Keys are at most 255 bytes and end in a NUL.
 			window = d.sublist({ start: key_start, len: 256 })
@@ -76,9 +78,9 @@ Ape :: [].{
 				$done = True
 			} else {
 				key_bytes = window.take_first(key_len)
-				key = Ape.latin1(key_bytes)
+				key = Bytes.latin1(key_bytes)
 				data_start = key_start + key_len + 1
-				room = Ape.sat_sub(n, data_start)
+				room = Bytes.sat_sub(n, data_start)
 				data = d.sublist({ start: data_start, len: U64.min(size, room) })
 				# APEv1 has no item types: every item is text.
 				kind = if (number == 1000) 0 else (item_flags // 2) % 4
@@ -108,7 +110,7 @@ Ape :: [].{
 					url = Ape.text(data)
 					$frames = $frames.append({ id: key, size, flags: $flags.append("external"), warnings: $notes, body: Url(url) })
 				} else {
-					$frames = $frames.append({ id: key, size, flags: $flags.append("binary"), warnings: $notes, body: Unknown({ preview: Ape.preview(data) }) })
+					$frames = $frames.append({ id: key, size, flags: $flags.append("binary"), warnings: $notes, body: Unknown({ preview: Bytes.hex(data) }) })
 					$items = $items.append({ key: Ape.lower(key_bytes), values: [] })
 				}
 				$seen = $seen + 1
@@ -123,8 +125,8 @@ Ape :: [].{
 
 	clean = |items| {
 		first = |keys| Ape.first_value(items, keys)
-		track = Ape.position(first(["track"]))
-		disc = Ape.position(first(["disc", "discnumber"]))
+		track = Model.position(first(["track"]))
+		disc = Model.position(first(["disc", "discnumber"]))
 		date = first(["year"])
 		var $genres = []
 		for item in items {
@@ -172,28 +174,6 @@ Ape :: [].{
 		$found
 	}
 
-	## "3/12" as number 3 of 12. Either half may be missing.
-	position = |value| match value {
-		Missing => { number: Missing, total: Missing }
-		Known(s) => {
-			(a, b) = match s.split_first("/") {
-				Ok({ before, after }) => (before, after)
-				Err(_) => (s, "")
-			}
-			{ number: Ape.known_num(a), total: Ape.known_num(b) }
-		}
-	}
-
-	known_num = |s| match U64.from_str(s.trim()) {
-		Ok(n) => Known(n)
-		Err(_) => Missing
-	}
-
-	year_of = |date| {
-		head = date.to_utf8().take_first(4)
-		if (head.len() == 4) Ape.known_num(Str.from_utf8_lossy(head)) else Missing
-	}
-
 	## NUL-separated values, with the empty one after a final NUL dropped.
 	split_values : List(U8) -> List(Str)
 	split_values = |d| {
@@ -214,45 +194,19 @@ Ape :: [].{
 	text : List(U8) -> Str
 	text = |b| match Str.from_utf8(b) {
 		Ok(s) => s
-		Err(_) => Ape.latin1(b)
-	}
-
-	latin1 : List(U8) -> Str
-	latin1 = |b| {
-		var $out = List.with_capacity(b.len())
-		for x in b {
-			if x < 0x80 {
-				$out = $out.append(x)
-			} else {
-				$out = $out.append(U8.bitwise_or(0xC0, U8.shr_zf_wrap(x, 6))).append(U8.bitwise_or(0x80, U8.bitwise_and(x, 0x3F)))
-			}
-		}
-		Str.from_utf8_lossy($out)
+		Err(_) => Bytes.latin1(b)
 	}
 
 	## Keys compare without regard to ASCII case.
 	lower : List(U8) -> Str
-	lower = |b| Ape.latin1(b.map(|x| if (x >= 0x41 and x <= 0x5A) x + 32 else x))
-
-	## The first 16 bytes in hex.
-	preview : List(U8) -> Str
-	preview = |d| {
-		hex = Str.join_with(d.take_first(16).map(JsonOut.hex_byte), " ")
-		if (d.len() > 16) "${hex} ..." else hex
-	}
+	lower = |b| Bytes.latin1(b.map(|x| if (x >= 0x41 and x <= 0x5A) x + 32 else x))
 
 	magic_at : List(U8), U64 -> Bool
 	magic_at = |b, i| b.sublist({ start: i, len: 8 }) == "APETAGEX".to_utf8()
 
-	le32 : List(U8), U64 -> U64
-	le32 = |b, i| [3, 2, 1, 0].fold(0, |acc, k| acc * 256 + (b.get(i + k) ?? 0).to_u64())
-
 	## True when bit number `bit` of `word` is set.
 	flag : U64, U8 -> Bool
 	flag = |word, bit| U64.bitwise_and(U64.shr_zf_wrap(word, bit), 1) == 1
-
-	sat_sub : U64, U64 -> U64
-	sat_sub = |a, b| if (a > b) a - b else 0
 }
 
 # Tests. Fixtures are built here from synthetic text.

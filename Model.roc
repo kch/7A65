@@ -83,4 +83,98 @@ Model :: [].{
 		pictures : U64,
 		lyrics : Bool,
 	}
+
+	## A number from text, ignoring surrounding spaces.
+	number : Str -> Opt(U64)
+	number = |s| match U64.from_str(s.trim()) {
+		Ok(n) => Known(n)
+		Err(_) => Missing
+	}
+
+	## Text with surrounding spaces dropped, or Missing when nothing is left.
+	text : Str -> Opt(Str)
+	text = |s| if (s.trim() == "") Missing else Known(s.trim())
+
+	## "3/12" as number 3 of 12. Either half may be missing.
+	position : Opt(Str) -> Position
+	position = |t| match t {
+		Missing => { number: Missing, total: Missing }
+		Known(s) => {
+			(a, b) = match s.split_first("/") {
+				Ok({ before, after }) => (before, after)
+				Err(_) => (s, "")
+			}
+			{ number: Model.number(a), total: Model.number(b) }
+		}
+	}
+
+	## The year a date starts with: its first four characters, as a number.
+	year_of : Str -> Opt(U64)
+	year_of = |date| {
+		head = date.to_utf8().take_first(4)
+		if (head.len() == 4) Model.number(Str.from_utf8_lossy(head)) else Missing
+	}
+
+	## The year a clean record's date starts with.
+	year : Clean -> Opt(U64)
+	year = |c| match c.date {
+		Known(d) => Model.year_of(d)
+		Missing => Missing
+	}
+
+	## Stars from a rating on any scale. A percentage rounds to the nearest
+	## fifth; a star count past 5 gives none.
+	stars : Rating -> Opt(U8)
+	stars = |r| match r {
+		Popm(p) => Known(Model.popm_stars(p))
+		Stars(n) => if (n <= 5) Known(n) else Missing
+		Percent(p) => if (p <= 100) Known((p + 10) // 20) else Missing
+	}
+
+	## Stars from a POPM rating, on the scale Windows Media Player writes:
+	## 1, 64, 128, 196 and 255 for one to five stars.
+	popm_stars : U8 -> U8
+	popm_stars = |r| {
+		if (r == 0)
+			0
+		else if (r < 64)
+			1
+		else if (r < 128)
+			2
+		else if (r < 196)
+			3
+		else if (r < 255)
+			4
+		else
+			5
+	}
+
+	## A clean record with nothing in it.
+	empty_clean : Clean
+	empty_clean = {
+		title: Missing,
+		artist: Missing,
+		album: Missing,
+		album_artist: Missing,
+		track: { number: Missing, total: Missing },
+		disc: { number: Missing, total: Missing },
+		date: Missing,
+		genres: [],
+		comment: Missing,
+		bpm: Missing,
+		key: Missing,
+		compilation: Missing,
+		rating: Missing,
+		composer: Missing,
+		grouping: Missing,
+		pictures: 0,
+		lyrics: False,
+	}
 }
+
+expect Model.position(Known("3/12")) == { number: Known(3), total: Known(12) }
+expect Model.position(Known("/12")) == { number: Missing, total: Known(12) }
+expect Model.year_of("1999-12-24") == Known(1999)
+expect Model.stars(Popm(196)) == Known(4)
+expect Model.stars(Percent(80)) == Known(4)
+expect Model.stars(Stars(9)) == Missing
