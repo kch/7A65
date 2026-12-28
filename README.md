@@ -78,6 +78,11 @@ numbers come from:
 - `xing`: an MP3's info frame (Xing, Info or VBRI), which counts its frames
 - `estimate`: an MP3 without one, from the audio's size and the first
   frame's bit rate; exact for a constant bit rate
+- `counted`: an MP3 without one, with `--deep`: every frame header read,
+  so `frames` and the length are exact and `bitrate` is the true average;
+  `skipped` gives the bytes skipped over between broken frames, and
+  `trailing` or `truncated` those after the last whole frame, as junk or
+  as a frame cut short
 - `moov`: an MP4 file's sound track, with `bits` for ALAC
 - `streaminfo`: a FLAC file's STREAMINFO, which also gives `bits` and
   `samples`
@@ -143,7 +148,8 @@ When several things go wrong, the most serious one wins.
     --json      JSON even on a terminal
     --text      readable text with no color, even when piped
     --color     colored text even when piped or with NO_COLOR set
-    --deep      also search the whole file for tags in the middle
+    --deep      also search the whole file for tags in the middle, and
+                count the frames of an MP3 that has no info frame
     -j N        read N files at once (default 8)
     -0          the file list on stdin is NUL-separated (also detected)
 

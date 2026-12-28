@@ -74,7 +74,8 @@ Two ideas shape the code, in Roc and in Go alike:
   calls it; damage anywhere makes the whole reading an error, and the frame
   stays `Owned` with a warning.
 - `Mpeg.roc`: MPEG audio frame headers, the info frame (Xing, Info or
-  VBRI) in the first frame and the LAME tag after it. `Audio.roc` reads the
+  VBRI) in the first frame and the LAME tag after it, and the walk over
+  every frame header of a stream without one. `Audio.roc` reads the
   parts the host sends for `roc_audio`, hands each to `Mpeg`, `Mp4.audio`
   or `Flac.audio` by its magic, and writes the `audio` JSON.
 - `JsonOut.roc` escapes and assembles JSON; `Names.roc` holds the genre,
@@ -123,9 +124,11 @@ unsigned arithmetic uses `Bytes.sat_sub` where it could go below zero.
   second and the rest, so it can't hold fewer), an MP4 sound track or a
   FLAC stream. An MPEG stream's `MpegLength` says how its length is known:
   `Counted` by its info frame, `Sized` from its bytes with no info frame,
-  or `PastInfo` when the audio runs clearly past what the info frame
-  counts; the JSON's `how` follows from it. `Duration` is opaque, a length
-  in units of a scale that is never 0.
+  `Walked` by reading every frame header when there is none and the host
+  sent all of the audio (`Reach` `Whole`, with `--deep`), or `PastInfo`
+  when the audio runs clearly past what the info frame counts; the JSON's
+  `how` follows from it (`xing`, `estimate`, `counted`). `Duration` is
+  opaque, a length in units of a scale that is never 0.
 
 ## Region finding (Go)
 
@@ -138,7 +141,8 @@ offset, its bytes and its `Kind` (ID3v2, APE, FLAC metadata, MP4 moov...).
 end (`Between`, the audio in an MP3 or FLAC file) and its first 4 KB
 (`Head`), read right after the tags at the start, where `Find` reads
 anyway. The host reads more only when the head shows no MPEG frame, and
-for each stretch of audio after a tag in the middle with `--deep`.
+with `--deep`, which sends Roc all of each stretch of MPEG audio (up to
+256 MB) so it can walk the frames of a stream that has no info frame.
 
 `Find` looks for, in order: stacked ID3v2 tags at the start (and one more
 after a gap of up to 4 KB), an APE header or FLAC metadata or an MP4 `moov`
