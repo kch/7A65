@@ -13,6 +13,7 @@ import (
 type FileResult struct {
 	Path  string   `json:"path"`
 	Size  int64    `json:"size"`
+	Audio *Audio   `json:"audio,omitempty"`
 	Tags  []Tag    `json:"tags"`
 	Notes []string `json:"notes,omitempty"`
 	Error string   `json:"error,omitempty"`
@@ -243,7 +244,8 @@ func afterImageText(a *AfterImage) string {
 
 // notes lists what --check --notes adds: things worth knowing that are not
 // problems, so they never change the exit status. Tags in unusual places,
-// and frames stored compressed or encrypted, which are kept but not decoded.
+// audio running past what its info frame counts, and frames stored
+// compressed or encrypted, which are kept but not decoded.
 func (r FileResult) notes() []string {
 	var out []string
 	for _, n := range r.Notes {
@@ -251,6 +253,7 @@ func (r FileResult) notes() []string {
 			out = append(out, n)
 		}
 	}
+	out = append(out, audioNotes(r.Audio)...)
 	for _, t := range r.Tags {
 		for _, f := range t.Frames {
 			if f.Type == "compressed" || f.Type == "encrypted" {

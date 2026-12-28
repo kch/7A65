@@ -19,7 +19,8 @@ const usage = `usage: tags [--json | --text | --color | --check [--notes]] [--br
 
 Shows the tags in music files: title, artist, album, track, genre, cover
 and the rest, as you'd see them in iTunes, plus everything else the file
-holds. It only reads the files, never changes them.
+holds, and what its audio is: format, bit rate, sample rate, length. It
+only reads the files, never changes them.
 
 On a terminal it prints colored text; piped, it prints JSON, one line per
 file. NO_COLOR set to anything turns the color off.
@@ -33,7 +34,8 @@ file. NO_COLOR set to anything turns the color off.
   --deep    also read the whole file for tags in the middle (joined files)
   --check   print nothing for good files, "FILE: problems" for the rest
   --notes   with --check, also list notes that aren't problems: tags in odd
-            places, frames stored compressed or encrypted (exit status unchanged)
+            places, frames stored compressed or encrypted, audio running past
+            what its info frame counts (exit status unchanged)
   -0        file list on stdin is NUL-separated (found by itself too)
   -h        this help
 

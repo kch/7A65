@@ -46,13 +46,14 @@ func readFileWith(path string, cover, deep bool) FileResult {
 		return res
 	}
 	res.Size = st.Size()
-	found, notes, err := regions.FindWith(f, st.Size(), !cover)
+	layout, err := regions.Scan(f, st.Size(), !cover)
 	if err != nil {
 		res.Error = err.Error()
 		res.exit = exitIOErr
 		return res
 	}
-	res.Notes = notes
+	found := layout.Regions
+	res.Notes = layout.Notes
 	if deep {
 		mid, err := regions.MidTags(f, st.Size(), found)
 		if err != nil {
@@ -65,6 +66,17 @@ func readFileWith(path string, cover, deep bool) FileResult {
 		}
 		found = append(found, mid...)
 		slices.SortFunc(found, func(a, b regions.Region) int { return cmp.Compare(a.Offset, b.Offset) })
+	}
+	audio, err := readAudio(f, layout, found)
+	if err != nil {
+		res.Error = err.Error()
+		res.exit = exitIOErr
+		return res
+	}
+	if res.Audio, err = decodeAudio(audio); err != nil {
+		res.Error = err.Error()
+		res.exit = exitSoftware
+		return res
 	}
 	for _, r := range found {
 		t, err := decodeTag(r.Offset, parseRegion(r.Bytes))

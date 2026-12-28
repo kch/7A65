@@ -33,6 +33,9 @@ func render(w io.Writer, r FileResult, color bool) {
 		fmt.Fprintf(w, "  %serror: %s%s\n", p.red, clean(r.Error), p.reset)
 		return
 	}
+	if a := r.Audio; a != nil {
+		fmt.Fprintf(w, "  %saudio%s %s %s(%s)%s\n", p.cyan, p.reset, clean(audioLine(*a)), p.dim, clean(audioSource(*a)), p.reset)
+	}
 	if len(r.Tags) == 0 {
 		fmt.Fprintf(w, "  %sno tags%s\n", p.dim, p.reset)
 	}
@@ -385,6 +388,9 @@ func renderBrief(w io.Writer, r FileResult, color bool, mode coverMode, terminal
 		add(fmt.Sprintf("%serror: %s%s", p.red, clean(r.Error), p.reset), 2)
 	} else if len(r.Tags) == 0 {
 		add(fmt.Sprintf("%sno tags%s", p.dim, p.reset), 0)
+		if r.Audio != nil {
+			add(fmt.Sprintf("%s%-13s%s %s", p.dim, "Audio", p.reset, clean(audioLine(*r.Audio))), 14)
+		}
 	} else {
 		main := mainTag(r.Tags)
 		field := func(label, value, color string) {
@@ -469,6 +475,9 @@ func renderBrief(w io.Writer, r FileResult, color bool, mode coverMode, terminal
 		}
 		if c.Lyrics {
 			field("Lyrics", "yes", "")
+		}
+		if r.Audio != nil {
+			field("Audio", audioLine(*r.Audio), "")
 		}
 		if len(c.Fixed) > 0 {
 			var names []string

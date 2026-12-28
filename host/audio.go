@@ -1,0 +1,245 @@
+package main
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/kch/7A65/regions"
+)
+
+// Audio is what the Roc reader says about a file's audio: the format, its
+// numbers, and how they were found. A joined file's streams each have
+// their own. The JSON output is the reader's own, kept whole.
+type Audio struct {
+	Format     string     `json:"format"`
+	Version    string     `json:"version"`
+	SampleRate *uint64    `json:"sample_rate"`
+	Channels   *uint64    `json:"channels"`
+	Mode       string     `json:"mode"`
+	Bits       *uint64    `json:"bits"`
+	Bitrate    *uint64    `json:"bitrate"`
+	VBR        *bool      `json:"vbr"`
+	Frames     *uint64    `json:"frames"`
+	Samples    *uint64    `json:"samples"`
+	DurationMS *uint64    `json:"duration_ms"`
+	Encoder    string     `json:"encoder"`
+	How        string     `json:"how"`
+	InfoFrame  *InfoFrame `json:"info_frame"`
+	Streams    []Audio    `json:"streams"`
+
+	raw json.RawMessage
+}
+
+// InfoFrame is what an MPEG stream's info frame counts when the audio runs
+// clearly past it: frames and bytes.
+type InfoFrame struct {
+	Frames uint64 `json:"frames"`
+	Bytes  uint64 `json:"bytes"`
+}
+
+// MarshalJSON writes the reader's own JSON.
+func (a Audio) MarshalJSON() ([]byte, error) {
+	if a.raw != nil {
+		return a.raw, nil
+	}
+	type plain Audio
+	return json.Marshal(plain(a))
+}
+
+// audioWindow is how much of a stretch of MPEG audio is read when the
+// layout's head doesn't hold its first frame, or when a tag in the middle
+// starts it: room for more junk before the first frame, and for the frames
+// after it that tell whether the bit rate varies.
+const audioWindow = 64 << 10
+
+// audioPart is one stretch of audio for the Roc reader: the bytes of audio
+// it stands for, and the bytes sent for it.
+type audioPart struct {
+	size  int64
+	bytes []byte
+}
+
+// audioSpans cuts the span between a file's end tags where tags found in
+// the middle sit, leaving the stretches of audio between them, empty ones
+// dropped. found is in file order.
+func audioSpans(between regions.Span, found []regions.Region) []regions.Span {
+	var out []regions.Span
+	cur := between.Start
+	for _, r := range found {
+		if r.Offset < cur || r.End() > between.End {
+			continue
+		}
+		if r.Offset > cur {
+			out = append(out, regions.Span{Start: cur, End: r.Offset})
+		}
+		cur = r.End()
+	}
+	if between.End > cur {
+		out = append(out, regions.Span{Start: cur, End: between.End})
+	}
+	return out
+}
+
+// packAudio lays the parts end to end the way the Roc reader takes them:
+// each part's audio size in 8 bytes and its length in 4, big-endian, then
+// its bytes.
+func packAudio(parts []audioPart) []byte {
+	var b []byte
+	for _, p := range parts {
+		b = binary.BigEndian.AppendUint64(b, uint64(p.size))
+		b = binary.BigEndian.AppendUint32(b, uint32(len(p.bytes)))
+		b = append(b, p.bytes...)
+	}
+	return b
+}
+
+// audioParts is what the Roc reader needs for a file's audio: a FLAC
+// file's metadata with the size of its audio frames, an MP4 file's moov
+// box, or the first bytes of each stretch of MPEG audio. found is in file
+// order; regions in the middle of the audio split it. The first stretch's
+// bytes are head when it is given, else read from the file like the rest.
+func audioParts(f io.ReaderAt, l regions.Layout, found []regions.Region, head []byte) ([]audioPart, error) {
+	if i := slices.IndexFunc(found, func(r regions.Region) bool { return r.Kind == regions.FLAC }); i >= 0 {
+		return []audioPart{{l.Between.Len(), found[i].Bytes}}, nil
+	}
+	if i := slices.IndexFunc(found, func(r regions.Region) bool { return r.Kind == regions.MP4 }); i >= 0 {
+		return []audioPart{{0, found[i].Bytes}}, nil
+	}
+	var parts []audioPart
+	for _, s := range audioSpans(l.Between, found) {
+		if s.Start == l.Between.Start && head != nil {
+			parts = append(parts, audioPart{s.Len(), head[:min(int64(len(head)), s.Len())]})
+			continue
+		}
+		b := make([]byte, min(s.Len(), audioWindow))
+		if _, err := f.ReadAt(b, s.Start); err != nil && err != io.EOF {
+			return nil, err
+		}
+		parts = append(parts, audioPart{s.Len(), b})
+	}
+	return parts, nil
+}
+
+// readAudio asks the Roc reader about a file's audio, from the layout's
+// head first and, when that shows nothing and the audio runs past it, from
+// a longer read. It returns the reader's JSON, empty when it found no
+// audio.
+func readAudio(f io.ReaderAt, l regions.Layout, found []regions.Region) ([]byte, error) {
+	parts, err := audioParts(f, l, found, l.Head)
+	if err != nil {
+		return nil, err
+	}
+	raw := audioOf(packAudio(parts))
+	if len(raw) > 0 || len(parts) == 0 || parts[0].size <= int64(len(parts[0].bytes)) {
+		return raw, nil
+	}
+	if parts, err = audioParts(f, l, found, nil); err != nil {
+		return nil, err
+	}
+	return audioOf(packAudio(parts)), nil
+}
+
+// decodeAudio decodes the reader's JSON; nil when it found no audio.
+func decodeAudio(raw []byte) (*Audio, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var a Audio
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return nil, fmt.Errorf("audio reader returned bad JSON: %w", err)
+	}
+	a.raw = raw
+	return &a, nil
+}
+
+// audioLine is the audio in one line: the format and bit rate, the sample
+// rate, bit depth and channels, and the length, as
+// "MP3 256 kbps VBR · 44.1 kHz stereo · 7:20.7". A joined file adds how
+// many streams it holds.
+func audioLine(a Audio) string {
+	format := strings.ToUpper(a.Format)
+	if format == "" {
+		format = "MPEG"
+	}
+	head := []string{format}
+	if a.Bitrate != nil {
+		head = append(head, fmt.Sprintf("%d kbps", *a.Bitrate))
+	}
+	if a.VBR != nil && *a.VBR {
+		head = append(head, "VBR")
+	}
+	var sound []string
+	if a.SampleRate != nil {
+		sound = append(sound, strconv.FormatFloat(float64(*a.SampleRate)/1000, 'f', -1, 64)+" kHz")
+	}
+	if a.Bits != nil {
+		sound = append(sound, fmt.Sprintf("%d-bit", *a.Bits))
+	}
+	if a.Channels != nil {
+		sound = append(sound, channelsText(*a.Channels))
+	}
+	parts := []string{strings.Join(head, " ")}
+	if len(sound) > 0 {
+		parts = append(parts, strings.Join(sound, " "))
+	}
+	if a.DurationMS != nil {
+		parts = append(parts, lengthText(*a.DurationMS))
+	}
+	if len(a.Streams) > 0 {
+		parts = append(parts, plural(len(a.Streams), "stream"))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// audioSource says where the full view's audio numbers come from, with the
+// encoder when one is named.
+func audioSource(a Audio) string {
+	how := map[string]string{
+		"xing":       "counted by its info frame",
+		"estimate":   "estimated from its size",
+		"moov":       "from the moov box",
+		"streaminfo": "from STREAMINFO",
+	}[a.How]
+	return strings.Join(slices.DeleteFunc([]string{a.Encoder, how}, func(s string) bool { return s == "" }), ", ")
+}
+
+func channelsText(n uint64) string {
+	switch n {
+	case 1:
+		return "mono"
+	case 2:
+		return "stereo"
+	}
+	return fmt.Sprintf("%d channels", n)
+}
+
+// lengthText is a length in milliseconds as minutes, seconds and tenths,
+// with hours when it has any: "7:20.7", "1:02:03.4".
+func lengthText(ms uint64) string {
+	tenths := (ms + 50) / 100
+	h, m, s, t := tenths/36000, tenths/600%60, tenths/10%60, tenths%10
+	if h > 0 {
+		return fmt.Sprintf("%d:%02d:%02d.%d", h, m, s, t)
+	}
+	return fmt.Sprintf("%d:%02d.%d", m, s, t)
+}
+
+// audioNotes says when a stream's audio runs clearly past what its info
+// frame counts, which a joined file does.
+func audioNotes(a *Audio) []string {
+	if a == nil {
+		return nil
+	}
+	var out []string
+	for _, s := range append([]Audio{*a}, a.Streams...) {
+		if s.InfoFrame != nil {
+			out = append(out, "audio runs past the "+bytesText(s.InfoFrame.Bytes)+" its info frame counts, maybe a joined file")
+		}
+	}
+	return out
+}
