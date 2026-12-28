@@ -455,7 +455,7 @@ Id3 :: [].{
 				title: Model.text(title),
 				artist: Model.text(artist),
 				album: Model.text(album),
-				date: if (Id3.digits(year, 4)) Known(year) else Missing,
+				date: Model.date_from(Model.text(year)),
 				comment: Model.text(comment),
 				track: { number: if (v11) Known(track) else Missing, total: Missing },
 				genres: if (genre == "") [] else [genre],
@@ -519,7 +519,7 @@ Id3 :: [].{
 		text = |ids| Id3.first_text(frames, ids)
 		track = Model.position(text(["TRCK", "TRK"]))
 		disc = Model.position(text(["TPOS", "TPA"]))
-		date = Id3.date_of(frames)
+		date = Model.date_from(Id3.date_of(frames))
 		rating = Id3.first_rating(frames)
 		{
 			title: text(["TIT2", "TT2"]),
@@ -587,7 +587,14 @@ Id3 :: [].{
 					dm = ddmm.to_utf8()
 					day = Str.from_utf8_lossy(dm.take_first(2))
 					month = Str.from_utf8_lossy(dm.drop_first(2))
-					Known("${year}-${month}-${day}")
+					time = match Id3.first_text(frames, ["TIME", "TIM"]) {
+						Known(hhmm) if Id3.digits(hhmm, 4) => {
+							hm = hhmm.to_utf8()
+							"T${Str.from_utf8_lossy(hm.take_first(2))}:${Str.from_utf8_lossy(hm.drop_first(2))}"
+						}
+						_ => ""
+					}
+					Known("${year}-${month}-${day}${time}")
 				}
 				_ => Known(year)
 			}
@@ -897,6 +904,15 @@ Id3 :: [].{
 		Unknown({ preview }) => [("type", JsonOut.str("unknown")), ("preview", JsonOut.str(preview))]
 	}
 
+	## What a field's judgment adds to the JSON: a fix with the raw text and
+	## how, the raw text of an invalid value, or nothing.
+	judged : Model.Field(a) -> [Fix(Str, Str), Bad(Str), Fine]
+	judged = |f| match f {
+		Fixed({ raw, how, .. }) => Fix(raw, how)
+		Invalid(raw) => Bad(raw)
+		_ => Fine
+	}
+
 	clean_json : Model.Clean -> Str
 	clean_json = |c| {
 		s = |key, o| match o {
@@ -915,8 +931,8 @@ Id3 :: [].{
 			.concat(n("track_total", c.track.total))
 			.concat(n("disc", c.disc.number))
 			.concat(n("disc_total", c.disc.total))
-			.concat(s("date", c.date))
-			.concat(n("year", Model.year(c)))
+			.concat(s("date", Model.date_text(c)))
+			.concat(n("year", Model.clean_year(c)))
 			.concat(if (c.genres.is_empty()) [] else [("genres", JsonOut.strs(c.genres))])
 			.concat(s("comment", c.comment))
 			.concat(s("bpm", c.bpm))
@@ -943,7 +959,14 @@ Id3 :: [].{
 			.concat(s("grouping", c.grouping))
 			.concat(if (c.pictures == 0) [] else [("pictures", JsonOut.num(c.pictures))])
 			.concat(if (c.lyrics) [("lyrics", JsonOut.bool(True))] else [])
-		JsonOut.obj(pairs)
+		verdicts = [("date", Id3.judged(c.date))]
+		fixed = verdicts.keep_oks(|(name, j)| match j { Fix(raw, how) => Ok(JsonOut.obj([("field", JsonOut.str(name)), ("raw", JsonOut.str(raw)), ("how", JsonOut.str(how))])), _ => Err(None) })
+		invalid = verdicts.keep_oks(|(name, j)| match j { Bad(raw) => Ok(JsonOut.obj([("field", JsonOut.str(name)), ("raw", JsonOut.str(raw))])), _ => Err(None) })
+		JsonOut.obj(
+			pairs
+				.concat(if (fixed.is_empty()) [] else [("fixed", JsonOut.arr(fixed))])
+				.concat(if (invalid.is_empty()) [] else [("invalid", JsonOut.arr(invalid))]),
+		)
 	}
 }
 
@@ -996,8 +1019,8 @@ expect {
 		and c.track.total == Known(12)
 		and c.genres == ["Rock"]
 		and c.comment == Known("a note")
-		and c.date == Known("1999-12-24")
-		and Model.year(c) == Known(1999)
+		and Model.date_text(c) == Known("1999-12-24")
+		and Model.clean_year(c) == Known(1999)
 		and c.rating == Known(Popm(196))
 		and (t.frames.get(9) ?? { id: "", size: 0, flags: [], warnings: [], body: Encrypted }).body == Picture({ mime: "image/png", kind: 3, desc: "front", size: 4, data: [1, 2, 3, 4] })
 		and t.clean.pictures == 1
@@ -1020,8 +1043,8 @@ expect {
 	txxx = (t.frames.get(3) ?? { id: "", size: 0, flags: [], warnings: [], body: Encrypted })
 	t.kind == Id3v2({ major: 4, revision: 0 })
 		and t.clean.artist == Known("One; Two")
-		and t.clean.date == Known("2001-02-03")
-		and Model.year(t.clean) == Known(2001)
+		and Model.date_text(t.clean) == Known("2001-02-03")
+		and Model.clean_year(t.clean) == Known(2001)
 		and t.clean.genres == ["Pop", "Synth"]
 		and txxx.flags == ["unsynchronized", "data-length"]
 		and txxx.body == UserText({ desc: "a\u(ff)\u(e0)", values: [] })
@@ -1058,7 +1081,7 @@ expect {
 	t.kind == Id3v1({ track: True })
 		and t.clean.title == Known("Short Title")
 		and t.clean.track.number == Known(7)
-		and Model.year(t.clean) == Known(1987)
+		and Model.clean_year(t.clean) == Known(1987)
 		and t.clean.genres == ["Rock"]
 }
 
@@ -1137,7 +1160,7 @@ expect {
 	frame = |id, body| id.to_utf8().concat([0, 0, 0, body.len().to_u8_wrap(), 0, 0]).concat(body)
 	frames = frame("TYER", [0].concat("2001".to_utf8())).concat(frame("TDAT", [0].concat("ab12".to_utf8())))
 	t = Id3.read([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames))
-	t.clean.date == Known("2001")
+	Model.date_text(t.clean) == Known("2001")
 }
 
 # An extended header that claims more than the tag holds is named.
@@ -1145,4 +1168,20 @@ expect {
 	body = [0, 0, 0, 0x7F, 0, 0]
 	t = Id3.read([0x49, 0x44, 0x33, 3, 0, 0x40, 0, 0, 0, body.len().to_u8_wrap()].concat(body))
 	t.warnings.contains("extended header runs past the tag; frames not read")
+}
+
+# A date that isn't one stays out of the clean record, and the JSON names it.
+expect {
+	frame = |id, body| id.to_utf8().concat([0, 0, 0, body.len().to_u8_wrap(), 0, 0]).concat(body)
+	frames = frame("TDRC", [0].concat("2006 / 2016".to_utf8()))
+	t = Id3.read([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames))
+	t.clean.date == Invalid("2006 / 2016") and Id3.parse([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames)).contains("\"invalid\":[{\"field\":\"date\",\"raw\":\"2006 / 2016\"}]")
+}
+
+# ID3v2.3 TYER, TDAT and TIME make one date.
+expect {
+	frame = |id, body| id.to_utf8().concat([0, 0, 0, body.len().to_u8_wrap(), 0, 0]).concat(body)
+	frames = frame("TYER", [0].concat("2001".to_utf8())).concat(frame("TDAT", [0].concat("0302".to_utf8()))).concat(frame("TIME", [0].concat("1430".to_utf8())))
+	t = Id3.read([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames))
+	Model.date_text(t.clean) == Known("2001-02-03T14:30")
 }

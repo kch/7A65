@@ -55,6 +55,32 @@ type Clean struct {
 	Grouping    *string  `json:"grouping"`
 	Pictures    uint64   `json:"pictures"`
 	Lyrics      bool     `json:"lyrics"`
+	Fixed       []Fix    `json:"fixed"`
+	Invalid     []Raw    `json:"invalid"`
+}
+
+// Fix is a clean field repaired from what the tag held, and how.
+type Fix struct {
+	Field string `json:"field"`
+	Raw   string `json:"raw"`
+	How   string `json:"how"`
+}
+
+// Raw is a clean field the tag held but that isn't usable: its raw text.
+type Raw struct {
+	Field string `json:"field"`
+	Raw   string `json:"raw"`
+}
+
+// invalid is the raw text of the named field when the tag held an unusable
+// value there, else "".
+func (c Clean) invalid(name string) string {
+	for _, r := range c.Invalid {
+		if r.Field == name {
+			return r.Raw
+		}
+	}
+	return ""
 }
 
 // Frame is one frame of an ID3v2 tag, one field of an ID3v1 tag, or one

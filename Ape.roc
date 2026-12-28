@@ -127,7 +127,7 @@ Ape :: [].{
 		first = |keys| Ape.first_value(items, keys)
 		track = Model.position(first(["track"]))
 		disc = Model.position(first(["disc", "discnumber"]))
-		date = first(["year"])
+		date = Model.date_from(first(["year", "date"]))
 		var $genres = []
 		for item in items {
 			if item.key == "genre" {
@@ -236,7 +236,7 @@ expect {
 		and c.artist == Known("One; Two")
 		and c.track.number == Known(3)
 		and c.track.total == Known(12)
-		and c.date == Known("1999")
+		and Model.date_text(c) == Known("1999")
 		and c.genres == ["Ambient"]
 		and c.pictures == 1
 		and t.frames.map(|f| f.flags).get(5) == Ok(["binary"])

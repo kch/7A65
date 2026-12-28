@@ -6,6 +6,10 @@ Model :: [].{
 	## A value a tag may or may not hold.
 	Opt(a) : [Missing, Known(a)]
 
+	## A clean field, judged: absent, present and valid, repaired into a valid
+	## value from the raw text (saying how), or present but not usable.
+	Field(a) : [Missing, Known(a), Fixed({ value : a, raw : Str, how : Str }), Invalid(Str)]
+
 	## Which kind of tag a region is, carrying only the facts that kind has.
 	## An ID3v1 tag is version 1.1 when its comment's last byte is a track.
 	Kind : [
@@ -54,6 +58,122 @@ Model :: [].{
 		Unknown({ preview : Str }),
 	]
 
+	## A calendar date, only as precise as the tag gives it: a year, a month,
+	## a day, or a day with a time. Built only by `parse`, which checks every
+	## part, so the day exists, the month is 1 to 12, and so on. Years run
+	## 1860 to 2100: outside that a "year" is a typo, not a recording date.
+	Date :: [Year(U64), Month(U64, U64), Day(U64, U64, U64), Time(U64, U64, U64, U64, U64, Opt(U64))].{
+		## Reads "2004", "2004-03", "2004-03-30", "2004-03-30T07:00" or
+		## "2004-03-30T07:00:00", each with an optional trailing "Z".
+		parse : Str -> Try(Date, [InvalidDate])
+		parse = |raw| {
+			b = raw.trim().to_utf8()
+			core = if (b.ends_with(['Z'])) b.drop_last(1) else b
+			(day_part, time_part) = match core.split_first('T') {
+				Ok({ before, after }) => (before, Known(after))
+				Err(_) => (core, Missing)
+			}
+			parts = day_part.split_on('-')
+			if parts.any(|p| p.is_empty() or !p.all(Date.is_digit)) return Err(InvalidDate)
+			lens = parts.map(List.len)
+			v = parts.map(Date.digits_value)
+			y = v.get(0) ?? 0
+			if lens.get(0) != Ok(4) or y < 1860 or y > 2100 return Err(InvalidDate)
+			m = v.get(1) ?? 0
+			d = v.get(2) ?? 0
+			match (lens, time_part) {
+				([4], Missing) => Ok(Date.Year(y))
+				([4, 2], Missing) if m >= 1 and m <= 12 => Ok(Date.Month(y, m))
+				([4, 2, 2], Missing) if m >= 1 and m <= 12 and d >= 1 and d <= Date.days_in(y, m) => Ok(Date.Day(y, m, d))
+				([4, 2, 2], Known(t)) if m >= 1 and m <= 12 and d >= 1 and d <= Date.days_in(y, m) => Date.with_time(y, m, d, t)
+				_ => Err(InvalidDate)
+			}
+		}
+
+		## The date with a time of "HH:MM" or "HH:MM:SS".
+		with_time : U64, U64, U64, List(U8) -> Try(Date, [InvalidDate])
+		with_time = |y, m, d, t| {
+			fields = t.split_on(':')
+			if fields.any(|f| f.len() != 2 or !f.all(Date.is_digit)) return Err(InvalidDate)
+			n = fields.map(Date.digits_value)
+			h = n.get(0) ?? 99
+			mi = n.get(1) ?? 99
+			if h > 23 or mi > 59 return Err(InvalidDate)
+			match n {
+				[_, _] => Ok(Date.Time(y, m, d, h, mi, Missing))
+				[_, _, sec] if sec <= 59 => Ok(Date.Time(y, m, d, h, mi, Known(sec)))
+				_ => Err(InvalidDate)
+			}
+		}
+
+		is_digit : U8 -> Bool
+		is_digit = |x| x >= '0' and x <= '9'
+
+		## A run of ASCII digits as a number; four digits at most reach here.
+		digits_value : List(U8) -> U64
+		digits_value = |b| b.fold(0, |acc, x| acc * 10 + (x - '0').to_u64())
+
+		days_in : U64, U64 -> U64
+		days_in = |y, m| match m {
+			2 => if (y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)) 29 else 28
+			4 | 6 | 9 | 11 => 30
+			_ => 31
+		}
+
+		year : Date -> U64
+		year = |found| match found {
+			Year(y) | Month(y, _) | Day(y, _, _) | Time(y, _, _, _, _, _) => y
+		}
+
+		## The date as ISO 8601 text, at its own precision.
+		to_str : Date -> Str
+		to_str = |found| {
+			two = |n| if (n < 10) "0${n.to_str()}" else n.to_str()
+			match found {
+				Year(y) => y.to_str()
+				Month(y, m) => "${y.to_str()}-${two(m)}"
+				Day(y, m, d) => "${y.to_str()}-${two(m)}-${two(d)}"
+				Time(y, m, d, h, mi, sec) => {
+					tail = match sec {
+						Known(s) => ":${two(s)}"
+						Missing => ""
+					}
+					"${y.to_str()}-${two(m)}-${two(d)}T${two(h)}:${two(mi)}${tail}"
+				}
+			}
+		}
+
+		is_eq : Date, Date -> Bool
+		is_eq = |a, b| Date.to_str(a) == Date.to_str(b)
+	}
+
+	## A date field from a tag's text: Known when it parses, Invalid with the
+	## text when it doesn't, Missing when there is none.
+	date_from : Opt(Str) -> Field(Date)
+	date_from = |raw| match raw {
+		Missing => Missing
+		Known(t) if t.trim() == "" => Missing
+		Known(t) => match Date.parse(t) {
+			Ok(found) => Known(found)
+			Err(_) => Invalid(t.trim())
+		}
+	}
+
+	## A field's usable value: Known, or the value a fix produced.
+	usable : Field(a) -> Opt(a)
+	usable = |f| match f {
+		Known(v) => Known(v)
+		Fixed({ value: v, .. }) => Known(v)
+		_ => Missing
+	}
+
+	## The clean record's date as text, for output.
+	date_text : Clean -> Opt(Str)
+	date_text = |c| match Model.usable(c.date) {
+		Known(found) => Known(Date.to_str(found))
+		Missing => Missing
+	}
+
 	## A rating on the scale its tag uses: an ID3 popularimeter byte (0-255),
 	## stars (0-5), or a percentage. Stars derive from any of them. Star
 	## counts and percentages are checked when built, so none is out of range.
@@ -97,7 +217,7 @@ Model :: [].{
 		album_artist : Opt(Str),
 		track : Position,
 		disc : Position,
-		date : Opt(Str),
+		date : Field(Date),
 		genres : List(Str),
 		comment : Opt(Str),
 		bpm : Opt(Str),
@@ -138,17 +258,10 @@ Model :: [].{
 		}
 	}
 
-	## The year a date starts with: its first four characters, as a number.
-	year_of : Str -> Opt(U64)
-	year_of = |date| {
-		head = date.to_utf8().take_first(4)
-		if (head.len() == 4) Model.number(Str.from_utf8_lossy(head)) else Missing
-	}
-
-	## The year a clean record's date starts with.
-	year : Clean -> Opt(U64)
-	year = |c| match c.date {
-		Known(d) => Model.year_of(d)
+	## The year of a clean record's date.
+	clean_year : Clean -> Opt(U64)
+	clean_year = |c| match Model.usable(c.date) {
+		Known(found) => Known(Date.year(found))
 		Missing => Missing
 	}
 
@@ -211,7 +324,14 @@ Model :: [].{
 
 expect Model.position(Known("3/12")) == { number: Known(3), total: Known(12) }
 expect Model.position(Known("/12")) == { number: Missing, total: Known(12) }
-expect Model.year_of("1999-12-24") == Known(1999)
+expect Model.Date.parse("2004").map_ok(Model.Date.year) == Ok(2004)
+expect Model.Date.parse("20041").is_err()
+expect Model.Date.parse("2004-02-30").is_err()
+expect Model.Date.parse("2004-02-29").map_ok(Model.Date.to_str) == Ok("2004-02-29")
+expect Model.Date.parse("2009-03-30T07:00:00Z").map_ok(Model.Date.to_str) == Ok("2009-03-30T07:00:00")
+expect Model.Date.parse("80s").is_err()
+expect Model.Date.parse("1021").is_err()
+expect Model.date_from(Known("2006 / 2016")) == Invalid("2006 / 2016")
 expect Model.stars(Popm(196)) == 4
 expect Model.StarCount.from(9) == Err(OutOfRange)
 expect Model.Percentage.from(101) == Err(OutOfRange)

@@ -62,6 +62,9 @@ func renderTag(w io.Writer, p palette, t Tag) {
 	field("track", position(c.Track, c.TrackTotal))
 	field("disc", position(c.Disc, c.DiscTotal))
 	field("date", str(c.Date))
+	if raw := c.invalid("date"); raw != "" {
+		fmt.Fprintf(w, "    %s%-12s%s %s%s%s %s(not a date)%s\n", p.dim, "date", p.reset, p.red, clean(raw), p.reset, p.dim, p.reset)
+	}
 	field("genre", strings.Join(c.Genres, ", "))
 	field("comment", str(c.Comment))
 	field("bpm", str(c.BPM))
@@ -245,6 +248,9 @@ func renderBrief(w io.Writer, r FileResult, color, cover, kitty, terminal bool) 
 		field("Grouping", str(c.Grouping), "")
 		field("Composer", str(c.Composer), "")
 		field("Genre", strings.Join(c.Genres, ", "), "")
+		if raw := c.invalid("date"); raw != "" {
+			add(fmt.Sprintf("%s%-13s%s %s%s%s %s(not a date)%s", p.dim, "Year", p.reset, p.red, clean(raw), p.reset, p.dim, p.reset), 14)
+		}
 		if c.Year != nil {
 			field("Year", strconv.FormatUint(*c.Year, 10), "")
 		}

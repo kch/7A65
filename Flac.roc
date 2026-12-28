@@ -246,7 +246,7 @@ Flac :: [].{
 		text = |keys| Flac.joined(comments, keys)
 		track = Model.position(Flac.first(comments, ["TRACKNUMBER"]))
 		disc = Model.position(Flac.first(comments, ["DISCNUMBER"]))
-		date = Flac.first(comments, ["DATE", "YEAR"])
+		date = Model.date_from(Flac.first(comments, ["DATE", "YEAR"]))
 		# RATING has no fixed scale: up to 5 reads as stars, up to 100 as a percentage.
 		rating = match Flac.number(Flac.first(comments, ["RATING"])) {
 			Known(r) if r <= 5 => match Model.StarCount.from(r.to_u8_wrap()) {
@@ -417,7 +417,7 @@ expect {
 		and c.track.total == Known(12)
 		and c.disc.number == Known(1)
 		and c.disc.total == Known(2)
-		and c.date == Known("1999-12-24")
+		and Model.date_text(c) == Known("1999-12-24")
 		and c.genres == ["Alpha", "Beta"]
 		and c.comment == Known("first")
 		and c.compilation == Known(True)
