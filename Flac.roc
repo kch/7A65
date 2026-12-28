@@ -13,84 +13,77 @@ import Model
 Flac :: [].{
 
 	read = |bytes| {
+		walked = Flac.read_blocks(bytes)
+		blocks = walked.blocks
+		first_comments = blocks.find_first_index(|b| b.kind == 4)
+		comments = blocks.find_first(|b| b.kind == 4).map_ok(|b| Flac.read_comments(b.data).comments) ?? []
+		block_warnings = blocks.map_with_index(
+			|b, i| Model.texts_if([
+				(i == 0 and b.kind != 0, "the first metadata block is not STREAMINFO"),
+				(b.len > b.room, "metadata runs past the end of the region"),
+				(b.kind == 4 and first_comments != Ok(i), "more than one VORBIS_COMMENT block, the summary uses the first"),
+			]),
+		)
+		end_warning = match walked.end {
+			Last => []
+			Invalid(pos) => ["invalid block type 127 at byte ${pos.to_str()}, rest of metadata skipped"]
+			Unended => ["metadata ends without a last block"]
+		}
+		streaminfos = blocks.count_if(|b| b.kind == 0)
+		info_warning = Model.texts_if([(streaminfos != 1, "${streaminfos.to_str()} STREAMINFO blocks, there should be one")])
+		{
+			kind: Flac,
+			size: bytes.len(),
+			flags: [],
+			warnings: block_warnings.join().concat(end_warning).concat(info_warning).concat(Model.repeats(comments.map(|c| c.key).keep_if(|k| k != ""), "key")),
+			frames: blocks.join_map(Flac.block_frames),
+			clean: Flac.clean(comments, blocks.count_if(|b| b.kind == 6)),
+		}
+	}
+
+	## The metadata blocks after the magic, and how they end: at the last
+	## block, at a block of the invalid type 127, or at the end of the region.
+	read_blocks : List(U8) -> { blocks : List(Block), end : [Last, Invalid(U64), Unended] }
+	read_blocks = |bytes| {
 		n = bytes.len()
 		var $pos = 4
-		var $frames = []
-		var $warnings = []
-		var $comments = []
-		var $comment_blocks = 0
-		var $streaminfos = 0
-		var $blocks = 0
-		var $pictures = 0
-		var $done = False
-		while !$done and $pos + 4 <= n {
+		var $out = []
+		while $pos + 4 <= n {
 			head = Bytes.byte(bytes, $pos)
 			kind = U8.bitwise_and(head, 0x7F)
-			last = head >= 0x80
+			if kind == 127 return { blocks: $out, end: Invalid($pos) }
 			len = Bytes.be24(bytes, $pos + 1)
 			start = $pos + 4
 			room = Bytes.sat_sub(n, start)
-			data = bytes.sublist({ start, len: U64.min(len, room) })
-			if kind == 127 {
-				$warnings = $warnings.append("invalid block type 127 at byte ${$pos.to_str()}, rest of metadata skipped")
-				$done = True
-			} else {
-				if $blocks == 0 and kind != 0 {
-					$warnings = $warnings.append("the first metadata block is not STREAMINFO")
-				} else {}
-				$blocks = $blocks + 1
-				short = if (len > room) ["block says ${len.to_str()} bytes, ${room.to_str()} left in the metadata"] else []
-				if len > room {
-					$warnings = $warnings.append("metadata runs past the end of the region")
-				} else {}
-				name = Flac.block_name(kind)
-				if kind == 4 {
-					block = Flac.read_comments(data)
-					$comment_blocks = $comment_blocks + 1
-					$frames = $frames.append({ id: name, size: len, flags: [], warnings: short.concat(block.warnings), body: Text([block.vendor]) })
-					for c in block.comments {
-						$frames = $frames.append(c.frame)
-					}
-					if $comment_blocks == 1 {
-						$comments = block.comments
-					} else {
-						$warnings = $warnings.append("more than one VORBIS_COMMENT block, the summary uses the first")
-					}
-				} else if kind == 6 {
-					pic = Flac.read_picture(data)
-					$pictures = $pictures + 1
-					$frames = $frames.append({ id: name, size: len, flags: [], warnings: short.concat(pic.warnings), body: pic.body })
-				} else if kind == 0 {
-					$streaminfos = $streaminfos + 1
-					info = Flac.read_streaminfo(data)
-					$frames = $frames.append({ id: name, size: len, flags: [], warnings: short.concat(info.warnings), body: info.body })
-				} else {
-					preview =
-						if (kind == 1)
-							"padding"
-						else if (kind == 2)
-							Flac.peek(data.take_first(4))
-						else
-							""
-					$frames = $frames.append({ id: name, size: len, flags: [], warnings: short, body: Unknown({ preview: preview }) })
-				}
-				$pos = start + len
-				$done = last
-			}
+			$out = $out.append({ kind, len, room, data: bytes.sublist({ start, len: U64.min(len, room) }) })
+			if head >= 0x80 return { blocks: $out, end: Last }
+			$pos = start + len
 		}
-		if !$done {
-			$warnings = $warnings.append("metadata ends without a last block")
-		} else {}
-		if $streaminfos != 1 {
-			$warnings = $warnings.append("${$streaminfos.to_str()} STREAMINFO blocks, there should be one")
-		} else {}
-		{
-			kind: Flac,
-			size: n,
-			flags: [],
-			warnings: $warnings.concat(Model.repeats($comments.map(|c| c.key).keep_if(|k| k != ""), "key")),
-			frames: $frames,
-			clean: Flac.clean($comments, $pictures),
+		{ blocks: $out, end: Unended }
+	}
+
+	## The frames for one block: the block itself, then for VORBIS_COMMENT
+	## one per comment.
+	block_frames : Block -> List(Model.Frame)
+	block_frames = |b| {
+		short = Model.texts_if([(b.len > b.room, "block says ${b.len.to_str()} bytes, ${b.room.to_str()} left in the metadata")])
+		frame = |warnings, body| { id: Flac.block_name(b.kind), size: b.len, flags: [], warnings: short.concat(warnings), body }
+		match b.kind {
+			0 => {
+				info = Flac.read_streaminfo(b.data)
+				[frame(info.warnings, info.body)]
+			}
+			1 => [frame([], Unknown({ preview: "padding" }))]
+			2 => [frame([], Unknown({ preview: Flac.peek(b.data.take_first(4)) }))]
+			4 => {
+				block = Flac.read_comments(b.data)
+				[frame(block.warnings, Text([block.vendor]))].concat(block.comments.map(|c| c.frame))
+			}
+			6 => {
+				pic = Flac.read_picture(b.data)
+				[frame(pic.warnings, pic.body)]
+			}
+			_ => [frame([], Unknown({ preview: "" }))]
 		}
 	}
 
@@ -109,26 +102,23 @@ Flac :: [].{
 	## Sample rate, channels, bits per sample and total samples per channel
 	## (frames), packed from byte 10 as 20, 3, 5 and 36 bits.
 	read_streaminfo = |d| {
-		if d.len() < 34 {
-			{ warnings: ["STREAMINFO is ${d.len().to_str()} bytes, not 34"], body: Unknown({ preview: "" }) }
-		} else {
-			b10 = Bytes.byte(d, 10).to_u64()
-			b11 = Bytes.byte(d, 11).to_u64()
-			b12 = Bytes.byte(d, 12).to_u64()
-			b13 = Bytes.byte(d, 13).to_u64()
-			rate = b10 * 4096 + b11 * 16 + b12 // 16
-			channels = (b12 // 2) % 8 + 1
-			bits = (b12 % 2) * 16 + b13 // 16 + 1
-			frames = (b13 % 16) * 4294967296 + Bytes.be32(d, 14)
-			{
-				warnings: [],
-				body: Text([
-					"sample_rate=${rate.to_str()}",
-					"channels=${channels.to_str()}",
-					"bits=${bits.to_str()}",
-					"frames=${frames.to_str()}",
-				]),
-			}
+		if d.len() < 34 return { warnings: ["STREAMINFO is ${d.len().to_str()} bytes, not 34"], body: Unknown({ preview: "" }) }
+		b10 = Bytes.byte(d, 10).to_u64()
+		b11 = Bytes.byte(d, 11).to_u64()
+		b12 = Bytes.byte(d, 12).to_u64()
+		b13 = Bytes.byte(d, 13).to_u64()
+		rate = b10 * 4096 + b11 * 16 + b12 // 16
+		channels = (b12 // 2) % 8 + 1
+		bits = (b12 % 2) * 16 + b13 // 16 + 1
+		frames = (b13 % 16) * 4294967296 + Bytes.be32(d, 14)
+		{
+			warnings: [],
+			body: Text([
+				"sample_rate=${rate.to_str()}",
+				"channels=${channels.to_str()}",
+				"bits=${bits.to_str()}",
+				"frames=${frames.to_str()}",
+			]),
 		}
 	}
 
@@ -137,35 +127,25 @@ Flac :: [].{
 	## the summary, its key in capitals.
 	read_comments = |d| {
 		n = d.len()
-		var $warnings = []
-		var $comments = []
 		vendor_len = Bytes.le32(d, 0)
 		vendor = Bytes.utf8(d.sublist({ start: 4, len: vendor_len }))
-		if !vendor.ok {
-			$warnings = $warnings.append("vendor string is not valid UTF-8")
-		} else {}
-		var $pos = 4 + vendor_len
-		if $pos + 4 > n {
-			{ vendor: vendor.text, comments: [], warnings: $warnings.append("malformed comment block") }
-		} else {
-			count = Bytes.le32(d, $pos)
-			$pos = $pos + 4
-			var $i = 0
-			while $i < count and $pos + 4 <= n {
-				len = Bytes.le32(d, $pos)
-				start = $pos + 4
-				room = Bytes.sat_sub(n, start)
-				raw = d.sublist({ start, len: U64.min(len, room) })
-				cut = if (len > room) ["comment says ${len.to_str()} bytes, ${room.to_str()} left in the block"] else []
-				$comments = $comments.append(Flac.read_comment(raw, len, cut))
-				$pos = start + len
-				$i = $i + 1
-			}
-			if $i < count or $pos > n {
-				$warnings = $warnings.append("malformed comment block: ${count.to_str()} comments declared, ${$i.to_str()} read")
-			} else {}
-			{ vendor: vendor.text, comments: $comments, warnings: $warnings }
+		vendor_warning = Model.texts_if([(!vendor.ok, "vendor string is not valid UTF-8")])
+		count_at = 4 + vendor_len
+		if count_at + 4 > n return { vendor: vendor.text, comments: [], warnings: vendor_warning.append("malformed comment block") }
+		count = Bytes.le32(d, count_at)
+		var $pos = count_at + 4
+		var $comments = []
+		while $comments.len() < count and $pos + 4 <= n {
+			len = Bytes.le32(d, $pos)
+			start = $pos + 4
+			room = Bytes.sat_sub(n, start)
+			raw = d.sublist({ start, len: U64.min(len, room) })
+			cut = Model.texts_if([(len > room, "comment says ${len.to_str()} bytes, ${room.to_str()} left in the block")])
+			$comments = $comments.append(Flac.read_comment(raw, len, cut))
+			$pos = start + len
 		}
+		short = Model.texts_if([($comments.len() < count or $pos > n, "malformed comment block: ${count.to_str()} comments declared, ${$comments.len().to_str()} read")])
+		{ vendor: vendor.text, comments: $comments, warnings: vendor_warning.concat(short) }
 	}
 
 	## One "KEY=value" comment. Pictures some writers put in comments as
@@ -206,20 +186,19 @@ Flac :: [].{
 		len_at = desc_at + 4 + desc_len + 16
 		size = Bytes.be32(d, len_at)
 		data = d.sublist({ start: len_at + 4, len: size })
-		var $warnings = []
-		if len_at + 4 > n {
-			$warnings = $warnings.append("PICTURE block is cut short")
-		} else if data.len() < size {
-			$warnings = $warnings.append("picture says ${size.to_str()} bytes, ${data.len().to_str()} left in the block")
-		} else {}
-		if !(mime.ok and desc.ok) {
-			$warnings = $warnings.append("invalid UTF-8")
-		} else {}
-		if kind > 255 {
-			$warnings = $warnings.append("picture type ${kind.to_str()} is out of range")
-		} else {}
+		length_warning =
+			if (len_at + 4 > n)
+				["PICTURE block is cut short"]
+			else if (data.len() < size)
+				["picture says ${size.to_str()} bytes, ${data.len().to_str()} left in the block"]
+			else
+				[]
+		other_warnings = Model.texts_if([
+			(!(mime.ok and desc.ok), "invalid UTF-8"),
+			(kind > 255, "picture type ${kind.to_str()} is out of range"),
+		])
 		{
-			warnings: $warnings,
+			warnings: length_warning.concat(other_warnings),
 			body: Picture({ mime: mime.text, kind: U64.min(kind, 4294967295).to_u32_wrap(), desc: desc.text, size: data.len(), data }),
 		}
 	}
@@ -269,43 +248,18 @@ Flac :: [].{
 
 	## The distinct non-empty values of one key, in file order.
 	## At most Model.max_values are kept, so checking for repeats stays cheap.
-	values = |comments, key| {
-		var $out = []
-		for c in comments {
-			if $out.len() >= Model.max_values return $out
-			if c.key == key and c.value != "" and !$out.contains(c.value) {
-				$out = $out.append(c.value)
-			}
-		}
-		$out
-	}
+	values = |comments, key|
+		Model.distinct(comments.keep_if(|c| c.key == key and c.value != "").map(|c| c.value))
 
 	## All values of the first of `keys` that has any, joined.
-	joined = |comments, keys| {
-		var $found = []
-		for k in keys {
-			if $found.is_empty() {
-				$found = Flac.values(comments, k)
-			} else {}
-		}
-		if ($found.is_empty()) Missing else Known(Str.join_with($found, "; "))
-	}
+	joined = |comments, keys|
+		keys
+			.map(|k| Flac.values(comments, k))
+			.find_first(|vs| !vs.is_empty())
+			.map_ok(|vs| Known(Str.join_with(vs, "; "))) ?? Missing
 
 	## The first value of the first of `keys` that has any.
-	first = |comments, keys| {
-		var $found = Missing
-		for k in keys {
-			if $found == Missing {
-				match Flac.values(comments, k).first() {
-					Ok(v) => {
-						$found = Known(v)
-					}
-					Err(_) => {}
-				}
-			} else {}
-		}
-		$found
-	}
+	first = |comments, keys| Model.opt(keys.keep_oks(|k| Flac.values(comments, k).first()).first())
 
 	number = |text| match text {
 		Known(s) => Model.number(s)
@@ -352,11 +306,7 @@ Flac :: [].{
 
 	sample_comments = |list| {
 		entry = |c| Flac.sample_le32(c.len()).concat(c)
-		var $out = Flac.sample_le32(6).concat("vendor".to_utf8()).concat(Flac.sample_le32(list.len()))
-		for c in list {
-			$out = $out.concat(entry(c))
-		}
-		$out
+		Flac.sample_le32(6).concat("vendor".to_utf8()).concat(Flac.sample_le32(list.len())).concat(list.join_map(entry))
 	}
 
 	sample_picture = |kind, data|
@@ -369,6 +319,10 @@ Flac :: [].{
 			.concat(Flac.sample_be32(data.len()))
 			.concat(data)
 }
+
+## One metadata block as read: its type, its declared length, the bytes
+## left in the region after its header, and its data as far as it goes.
+Block : { kind : U8, len : U64, room : U64, data : List(U8) }
 
 expect {
 	comments = [
