@@ -124,6 +124,13 @@ Tags :: [].{
 		Unknown({ preview }) => [("type", JsonOut.str("unknown")), ("preview", JsonOut.str(preview))]
 	}
 
+	## An optional value passed through a function.
+	map_opt : Model.Opt(a), (a -> b) -> Model.Opt(b)
+	map_opt = |o, f| match o {
+		Known(v) => Known(f(v))
+		Missing => Missing
+	}
+
 	## What a field's judgment adds to the JSON: a fix with the raw text and
 	## how, the raw text of an invalid value, or nothing.
 	judged : Model.Field(a) -> [Repaired(Str, Str), Unusable(Str), Fine]
@@ -155,8 +162,11 @@ Tags :: [].{
 			.concat(n("year", Model.clean_year(c)))
 			.concat(if (c.genres.is_empty()) [] else [("genres", JsonOut.strs(c.genres))])
 			.concat(s("comment", c.comment))
-			.concat(s("bpm", c.bpm))
-			.concat(s("key", c.key))
+			.concat(s("bpm", Model.usable(c.bpm) |> Tags.map_opt(Model.tempo_text)))
+			.concat(s("key", Model.usable(c.key) |> Tags.map_opt(Model.MusicalKey.name)))
+			.concat(s("camelot", Model.usable(c.key) |> Tags.map_opt(Model.MusicalKey.camelot)))
+			.concat(n("energy", Model.usable(c.energy) |> Tags.map_opt(|e| e.to_u64())))
+			.concat(if (c.dj_data.is_empty()) [] else [("dj_data", JsonOut.strs(c.dj_data))])
 			.concat(
 				match c.compilation {
 					Known(v) => [("compilation", JsonOut.bool(v))]
@@ -179,7 +189,7 @@ Tags :: [].{
 			.concat(s("grouping", c.grouping))
 			.concat(if (c.pictures == 0) [] else [("pictures", JsonOut.num(c.pictures))])
 			.concat(if (c.lyrics) [("lyrics", JsonOut.bool(True))] else [])
-		verdicts = [("date", Tags.judged(c.date)), ("track", Tags.judged(c.track)), ("disc", Tags.judged(c.disc))]
+		verdicts = [("date", Tags.judged(c.date)), ("track", Tags.judged(c.track)), ("disc", Tags.judged(c.disc)), ("bpm", Tags.judged(c.bpm)), ("key", Tags.judged(c.key)), ("energy", Tags.judged(c.energy))]
 		fixed = verdicts.keep_oks(|(name, j)| match j { Repaired(raw, how) => Ok(JsonOut.obj([("field", JsonOut.str(name)), ("raw", JsonOut.str(raw)), ("how", JsonOut.str(how))])), _ => Err(None) })
 		invalid = verdicts.keep_oks(|(name, j)| match j { Unusable(raw) => Ok(JsonOut.obj([("field", JsonOut.str(name)), ("raw", JsonOut.str(raw))])), _ => Err(None) })
 		JsonOut.obj(

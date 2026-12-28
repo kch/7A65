@@ -70,6 +70,9 @@ type Clean struct {
 	Comment     *string  `json:"comment"`
 	BPM         *string  `json:"bpm"`
 	Key         *string  `json:"key"`
+	Camelot     *string  `json:"camelot"`
+	Energy      *uint64  `json:"energy"`
+	DJData      []string `json:"dj_data"`
 	Compilation *bool    `json:"compilation"`
 	Rating      *uint64  `json:"rating"`
 	Stars       *uint64  `json:"stars"`

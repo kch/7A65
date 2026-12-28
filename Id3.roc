@@ -426,8 +426,13 @@ Id3 :: [].{
 			date,
 			genres: Id3.genres_of(frames),
 			comment: Id3.comment_of(frames),
-			bpm: text(["TBPM", "TBP"]),
-			key: text(["TKEY", "TKE"]),
+			bpm: Model.tempo_from(text(["TBPM", "TBP"])),
+			key: Model.key_from(text(["TKEY", "TKE"])),
+			energy: Model.energy_from(Id3.user_text(frames, "energylevel")),
+			dj_data: Model.texts_if([
+				(frames.any(|f| match f.body { Owned({ owner, .. }) => owner == "TRAKTOR4", _ => False }), "Traktor"),
+				(frames.any(|f| match f.body { Object({ desc, .. }) => desc.starts_with("Serato"), _ => False }), "Serato"),
+			]),
 			compilation: Model.flag(text(["TCMP", "TCP"])),
 			rating: match rating {
 				Known(r) if r > 0 => Known(Popm(r))
@@ -447,6 +452,19 @@ Id3 :: [].{
 	first_text : List(Model.Frame), List(Str) -> Model.Opt(Str)
 	first_text = |frames, ids|
 		Model.opt(frames.keep_if(|f| ids.contains(f.id)).keep_oks(Id3.text_of).map(Model.joined).find_first(|v| v != ""))
+
+	## The first value of the user text frame (TXXX) with this description,
+	## compared without regard to ASCII case.
+	user_text : List(Model.Frame), Str -> Model.Opt(Str)
+	user_text = |frames, desc|
+		Model.opt(
+			frames
+				.keep_oks(|f| match f.body {
+					UserText({ desc: d, values }) if d.with_ascii_lowercased() == desc => Ok(Model.joined(values))
+					_ => Err(NotIt)
+				})
+				.find_first(|v| v != ""),
+		)
 
 	## A text frame's values.
 	text_of : Model.Frame -> Try(List(Str), [NotText])

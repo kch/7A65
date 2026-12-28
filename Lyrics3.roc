@@ -6,6 +6,7 @@
 ## 3-character ID, a 5-digit size and the data. Text is Latin-1.
 
 import Bytes
+import Model
 
 Lyrics3 :: [].{
 
@@ -91,22 +92,10 @@ Lyrics3 :: [].{
 				.find_first(|v| v != "")
 				.map_ok(|v| Known(v)) ?? Missing
 		{
+			..Model.empty_clean,
 			title: get("ETT"),
 			artist: get("EAR"),
 			album: get("EAL"),
-			album_artist: Missing,
-			track: Missing,
-			disc: Missing,
-			date: Missing,
-			genres: [],
-			comment: Missing,
-			bpm: Missing,
-			key: Missing,
-			compilation: Missing,
-			rating: Missing,
-			composer: Missing,
-			grouping: Missing,
-			pictures: 0,
 			lyrics: get("LYR") != Missing,
 		}
 	}

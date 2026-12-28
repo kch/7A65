@@ -16,6 +16,7 @@ Model :: [].{
 		Utf16WrongBom,
 		Utf16OddLength,
 		TrimmedNul,
+		UnitRemoved,
 	]
 
 	## The JSON name of a fix.
@@ -29,6 +30,7 @@ Model :: [].{
 		Utf16WrongBom => "utf16-wrong-bom"
 		Utf16OddLength => "utf16-odd-length"
 		TrimmedNul => "trimmed-nul"
+		UnitRemoved => "unit-removed"
 	}
 
 	## A clean field, judged: absent, present and valid, repaired into a valid
@@ -243,6 +245,157 @@ Model :: [].{
 		Missing => Missing
 	}
 
+	## A musical key: its tonic as a pitch class (C is 0, C# 1, up to B 11)
+	## and its mode. Built only by `parse`, so the tonic is always 0 to 11.
+	MusicalKey :: { tonic : U8, minor : Bool }.{
+		## Reads Open Key ("1m" to "12m", "1d" to "12d"), Camelot ("1A" to
+		## "12B") and standard names ("Am", "C#m", "Ebm", "F# minor", "Bb").
+		parse : Str -> Try(MusicalKey, [NotAKey])
+		parse = |raw| {
+			s = raw.trim().to_utf8()
+			match s {
+				[.. as digits, last] if !digits.is_empty() and digits.all(MusicalKey.is_digit) => {
+					n = digits.fold(0, |acc, x| acc * 10 + (x - '0').to_u64())
+					if n < 1 or n > 12 return Err(NotAKey)
+					match last {
+						'm' | 'M' => Ok(MusicalKey.from_open(n, True))
+						'd' | 'D' => Ok(MusicalKey.from_open(n, False))
+						'A' | 'a' => Ok(MusicalKey.from_open((n + 4) % 12 + 1, True))
+						'B' | 'b' => Ok(MusicalKey.from_open((n + 4) % 12 + 1, False))
+						_ => Err(NotAKey)
+					}
+				}
+				[letter, .. as rest] => {
+					base : Try(U8, [NotAKey])
+					base = match letter {
+						'C' | 'c' => Ok(0)
+						'D' | 'd' => Ok(2)
+						'E' | 'e' => Ok(4)
+						'F' | 'f' => Ok(5)
+						'G' | 'g' => Ok(7)
+						'A' | 'a' => Ok(9)
+						'B' | 'b' => Ok(11)
+						_ => Err(NotAKey)
+					}
+					tonic = base?
+					shifted : (U8, List(U8))
+					shifted = match rest {
+						['#', .. as m] => (1, m)
+						['b', .. as m] => (11, m)
+						_ => (0, rest)
+					}
+					(shift, mode) = shifted
+					mode_text = Str.from_utf8_lossy(mode).trim().with_ascii_lowercased()
+					if mode_text != "" and mode_text != "m" and mode_text != "min" and mode_text != "minor" and mode_text != "maj" and mode_text != "major" return Err(NotAKey)
+					minor = mode_text == "m" or mode_text == "min" or mode_text == "minor"
+					Ok(MusicalKey.{ tonic: (tonic + shift) % 12, minor })
+				}
+				_ => Err(NotAKey)
+			}
+		}
+
+		is_digit : U8 -> Bool
+		is_digit = |x| x >= '0' and x <= '9'
+
+		## Open Key steps by fifths from 1d (C major) and 1m (A minor).
+		from_open : U64, Bool -> MusicalKey
+		from_open = |n, minor| {
+			major_tonic = (7 * (n - 1)) % 12
+			tonic = if (minor) (major_tonic + 9) % 12 else major_tonic
+			MusicalKey.{ tonic: tonic.to_u8_wrap(), minor }
+		}
+
+		## The key's Open Key number, 1 to 12.
+		open_number : MusicalKey -> U64
+		open_number = |MusicalKey.{ tonic, minor }| {
+			major_tonic = if (minor) (tonic.to_u64() + 3) % 12 else tonic.to_u64()
+			(7 * major_tonic) % 12 + 1
+		}
+
+		## The key in Camelot notation, as DJ software shows it: "8A" for A minor.
+		camelot : MusicalKey -> Str
+		camelot = |k| {
+			n = (MusicalKey.open_number(k) + 6) % 12 + 1
+			"${n.to_str()}${if (MusicalKey.is_minor(k)) "A" else "B"}"
+		}
+
+		## The key's usual name: "Am", "F#m", "Bb".
+		name : MusicalKey -> Str
+		name = |MusicalKey.{ tonic, minor }| {
+			majors = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+			minors = ["Cm", "C#m", "Dm", "Ebm", "Em", "Fm", "F#m", "Gm", "G#m", "Am", "Bbm", "Bm"]
+			(if (minor) minors else majors).get(tonic.to_u64()) ?? ""
+		}
+
+		is_minor : MusicalKey -> Bool
+		is_minor = |MusicalKey.{ minor, .. }| minor
+
+		is_eq : MusicalKey, MusicalKey -> Bool
+		is_eq = |a, b| MusicalKey.name(a) == MusicalKey.name(b)
+	}
+
+	## A key field from tag text.
+	key_from : Opt(Str) -> Field(MusicalKey)
+	key_from = |raw| match raw {
+		Missing => Missing
+		Known(t) if t.trim() == "" => Missing
+		Known(t) => match MusicalKey.parse(t) {
+			Ok(k) => Known(k)
+			Err(_) => Invalid(t.trim())
+		}
+	}
+
+	## A tempo field from tag text, in hundredths of a beat per minute, 20 to
+	## 999 BPM. "128", "127.5" and "128.00" read as they are; a trailing
+	## "BPM" is removed, and that counts as a fix.
+	tempo_from : Opt(Str) -> Field(U64)
+	tempo_from = |raw| match raw {
+		Missing => Missing
+		Known(t) if t.trim() == "" => Missing
+		Known(t) => {
+			s = t.trim()
+			lower = s.with_ascii_lowercased()
+			bare = if (lower.ends_with("bpm")) Str.from_utf8_lossy(s.to_utf8().drop_last(3)).trim() else s
+			match Model.hundredths(bare) {
+				Ok(n) if n >= 2000 and n <= 99900 => if (bare == s) Known(n) else Fixed({ value: n, raw: s, how: UnitRemoved })
+				_ => Invalid(s)
+			}
+		}
+	}
+
+	## A decimal number with at most two decimals, in hundredths.
+	hundredths : Str -> Try(U64, [NotANumber])
+	hundredths = |s| {
+		(whole, frac) = match s.split_first(".") {
+			Ok({ before, after }) => (before, after)
+			Err(_) => (s, "")
+		}
+		digits = |p| p.to_utf8().all(|x| x >= '0' and x <= '9')
+		if whole == "" or !digits(whole) or !digits(frac) or frac.count_utf8_bytes() > 2 or whole.count_utf8_bytes() > 6 return Err(NotANumber)
+		w = U64.from_str(whole) ?? 0
+		f = U64.from_str(Str.concat(frac, Str.repeat("0", 2 - frac.count_utf8_bytes()))) ?? 0
+		Ok(w * 100 + f)
+	}
+
+	## A tempo in hundredths as text: "128", "127.5".
+	tempo_text : U64 -> Str
+	tempo_text = |n| {
+		whole = (n // 100).to_str()
+		frac = n % 100
+		if (frac == 0) whole else if (frac % 10 == 0) "${whole}.${(frac // 10).to_str()}" else "${whole}.${if (frac < 10) "0" else ""}${frac.to_str()}"
+	}
+
+	## An energy level, 1 to 10, as Mixed In Key writes it.
+	energy_from : Opt(Str) -> Field(U8)
+	energy_from = |raw| match raw {
+		Missing => Missing
+		Known(t) if t.trim() == "" => Missing
+		Known(t) => match U64.from_str(t.trim()) {
+			Ok(n) if n >= 1 and n <= 10 => Known(n.to_u8_wrap())
+			_ => Invalid(t.trim())
+		}
+	}
+
 	## A rating on the scale its tag uses: an ID3 popularimeter byte (0-255),
 	## stars (0-5), or a percentage. Stars derive from any of them. Star
 	## counts and percentages are checked when built, so none is out of range.
@@ -289,8 +442,11 @@ Model :: [].{
 		date : Field(Date),
 		genres : List(Str),
 		comment : Opt(Str),
-		bpm : Opt(Str),
-		key : Opt(Str),
+		bpm : Field(U64),
+		key : Field(MusicalKey),
+		energy : Field(U8),
+		## The DJ apps that stored their own data in the file: "Traktor", "Serato".
+		dj_data : List(Str),
 		compilation : Opt(Bool),
 		rating : Opt(Rating),
 		composer : Opt(Str),
@@ -434,6 +590,8 @@ Model :: [].{
 		comment: Missing,
 		bpm: Missing,
 		key: Missing,
+		energy: Missing,
+		dj_data: [],
 		compilation: Missing,
 		rating: Missing,
 		composer: Missing,
@@ -467,3 +625,19 @@ expect Model.repeats(["a", "b", "b", "a", "b"], "key") == ["key b appears 3 time
 expect Model.texts_if([(True, "x"), (False, "y"), (True, "z")]) == ["x", "z"]
 expect Model.joined([" a ", "", "b"]) == "a; b"
 expect Model.distinct(["a", "b", "a"]) == ["a", "b"]
+
+expect Model.key_from(Known("1m")) == Model.key_from(Known("Am")) and Model.key_from(Known("8A")) == Model.key_from(Known("Am"))
+expect match Model.key_from(Known("F#m")) {
+	Known(k) => Model.MusicalKey.camelot(k) == "11A" and Model.MusicalKey.name(k) == "F#m"
+	_ => False
+}
+expect match Model.key_from(Known("10d")) {
+	Known(k) => Model.MusicalKey.name(k) == "Eb" and Model.MusicalKey.camelot(k) == "5B"
+	_ => False
+}
+expect Model.key_from(Known("H minor")) == Invalid("H minor")
+expect Model.tempo_from(Known("127.5")) == Known(12750)
+expect Model.tempo_from(Known("128 BPM")) == Fixed({ value: 12800, raw: "128 BPM", how: UnitRemoved })
+expect Model.tempo_from(Known("2")) == Invalid("2")
+expect Model.tempo_text(12750) == "127.5" and Model.tempo_text(12805) == "128.05"
+expect Model.energy_from(Known("6")) == Known(6) and Model.energy_from(Known("11")) == Invalid("11")

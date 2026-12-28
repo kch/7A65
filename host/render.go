@@ -72,6 +72,11 @@ func renderTag(w io.Writer, p palette, t Tag) {
 	field("comment", str(c.Comment))
 	field("bpm", str(c.BPM))
 	field("key", str(c.Key))
+	field("camelot", str(c.Camelot))
+	if c.Energy != nil {
+		field("energy", strconv.FormatUint(*c.Energy, 10))
+	}
+	field("dj data", strings.Join(c.DJData, ", "))
 	field("composer", str(c.Composer))
 	field("grouping", str(c.Grouping))
 	if c.Pictures > 0 {
@@ -260,7 +265,7 @@ func renderBrief(w io.Writer, r FileResult, color bool, mode coverMode, terminal
 		field("Composer", str(c.Composer), "")
 		field("Genre", strings.Join(c.Genres, ", "), "")
 		for _, r := range c.Invalid {
-			label := map[string]string{"date": "Year", "track": "Track", "disc": "Disc"}[r.Field]
+			label := map[string]string{"date": "Year", "track": "Track", "disc": "Disc", "key": "Key", "bpm": "BPM", "energy": "Energy"}[r.Field]
 			if label == "" {
 				label = r.Field
 			}
@@ -275,6 +280,19 @@ func renderBrief(w io.Writer, r FileResult, color bool, mode coverMode, terminal
 			field("Compilation", "yes", "")
 		}
 		field("BPM", str(c.BPM), "")
+		if c.Key != nil {
+			key := *c.Key
+			if c.Camelot != nil {
+				key += " · " + *c.Camelot
+			}
+			field("Key", key, "")
+		}
+		if c.Energy != nil {
+			field("Energy", strconv.FormatUint(*c.Energy, 10), "")
+		}
+		if len(c.DJData) > 0 {
+			field("DJ data", strings.Join(c.DJData, ", "), "")
+		}
 		field("Comments", str(c.Comment), p.dim)
 		if c.Stars != nil {
 			field("Rating", strings.Repeat("★", int(*c.Stars))+strings.Repeat("☆", 5-int(*c.Stars)), p.yellow)
@@ -435,6 +453,12 @@ func invalidNote(field string) string {
 		return "not a date"
 	case "track", "disc":
 		return "not a number"
+	case "key":
+		return "not a key"
+	case "bpm":
+		return "not a tempo"
+	case "energy":
+		return "not 1 to 10"
 	}
 	return "not valid"
 }

@@ -363,10 +363,15 @@ Mp4 :: [].{
 			},
 			comment: text("\u(a9)cmt"),
 			bpm: match bpm {
-				Known(n) if n > 0 => Known(n.to_str())
-				_ => text("tmpo")
+				Known(n) if n > 0 and n <= 999 => Known(n * 100)
+				_ => Model.tempo_from(text("tmpo"))
 			},
-			key: free(key_names),
+			key: Model.key_from(free(key_names)),
+			energy: Model.energy_from(free(["com.apple.iTunes:EnergyLevel", "com.apple.iTunes:ENERGYLEVEL"])),
+			dj_data: Model.texts_if([
+				(items.any(|i| i.id == "NITR" or i.desc.starts_with("com.native-instruments")), "Traktor"),
+				(items.any(|i| i.desc.starts_with("com.serato")), "Serato"),
+			]),
 			compilation: match compilation {
 				Known(n) => Known(n != 0)
 				Missing => Missing
@@ -529,7 +534,7 @@ expect {
 		and Model.total_of(k.track) == Known(12)
 		and Model.number_of(k.disc) == Known(1)
 		and Model.total_of(k.disc) == Known(2)
-		and k.bpm == Known("120")
+		and k.bpm == Known(12000)
 		and k.compilation == Known(True)
 		and k.genres == ["Rock"]
 		and k.comment == Known("a note")
@@ -553,7 +558,7 @@ expect {
 		and bodies.get(1) == Ok(Text(["18 Rock"]))
 		and bodies.get(2) == Ok(Picture({ mime: "image/png", kind: 3, desc: "", size: 5, data: [0x89, 0x50, 0x4E, 0x47, 9] }))
 		and bodies.get(3) == Ok(UserText({ desc: "com.apple.iTunes:initialkey", values: ["Am"] }))
-		and t.clean.key == Known("Am")
+		and t.clean.key == Model.key_from(Known("Am"))
 		and (t.frames.get(2) ?? { id: "", size: 0, flags: [], warnings: [], body: Unknown({ preview: "" }) }).flags == ["png"]
 }
 
@@ -586,7 +591,7 @@ expect {
 		and w.get(2) == Ok(["text holds NUL bytes, cut"])
 		and w.get(3) == Ok(["trkn data is 4 bytes, not 8"])
 		and k.title == Known("Padded")
-		and k.bpm == Known("90")
+		and k.bpm == Known(9000)
 		and Model.number_of(k.track) == Known(5)
 		and Model.total_of(k.track) == Missing
 		and Model.number_of(k.disc) == Known(2)
