@@ -186,11 +186,11 @@ Mpeg :: [].{
 
 	## Whether a frame of the stream `h` ends at `next`: the next header of
 	## the stream starts there, or, when `whole`, `b` being all of the
-	## audio, the end of `b` is too near it for another header.
+	## audio, `b` ends there.
 	follows : List(U8), U64, Bool, Model.MpegHeader -> Bool
 	follows = |b, next, whole, h| match Mpeg.header(b, next) {
 		Ok(n) => Mpeg.same_stream(h, n)
-		Err(_) => whole and next <= b.len() and b.len() - next < Mpeg.header_len
+		Err(_) => whole and next == b.len()
 	}
 
 	## Whether a frame of the stream `h` starts at `i`, followed by another
@@ -941,6 +941,13 @@ expect {
 		and start_s.map_ok(Mpeg.miscount) == Ok(Known({ claim, off: Short(417_000 - b.len()) }))
 		and whole_s.map_ok(|x| x.length) == Ok(WalkedMiscounted({ bytes: b.len(), walk: { frames: 300, bytes: 125_100, vbr: False, skipped: 0, tail: Clean }, claim }))
 		and whole_s.map_ok(|x| Mpeg.duration(x).map_ok(Model.Duration.millis)) == Ok(Ok(7837))
+}
+
+# A header whose frame would end a few bytes before the end of all of the
+# audio, with nothing after it, is junk, not a last frame.
+expect {
+	lone = [1, 2, 3, 4, 5].concat(header_128).concat(List.repeat(0, 415))
+	walked(frames_128(3).concat(lone)) == Ok(Walked({ frames: 3, bytes: 1251, vbr: False, skipped: 0, tail: Junk(424) }))
 }
 
 ## A mono MPEG-1 Info frame with a LAME tag as ffmpeg writes it, naming
