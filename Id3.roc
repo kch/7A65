@@ -909,10 +909,10 @@ Id3 :: [].{
 
 	## What a field's judgment adds to the JSON: a fix with the raw text and
 	## how, the raw text of an invalid value, or nothing.
-	judged : Model.Field(a) -> [Fix(Str, Str), Bad(Str), Fine]
+	judged : Model.Field(a) -> [Repaired(Str, Str), Unusable(Str), Fine]
 	judged = |f| match f {
-		Fixed({ raw, how, .. }) => Fix(raw, Model.fix_name(how))
-		Invalid(raw) => Bad(raw)
+		Fixed({ raw, how, .. }) => Repaired(raw, Model.fix_name(how))
+		Invalid(raw) => Unusable(raw)
 		_ => Fine
 	}
 
@@ -963,8 +963,8 @@ Id3 :: [].{
 			.concat(if (c.pictures == 0) [] else [("pictures", JsonOut.num(c.pictures))])
 			.concat(if (c.lyrics) [("lyrics", JsonOut.bool(True))] else [])
 		verdicts = [("date", Id3.judged(c.date)), ("track", Id3.judged(c.track)), ("disc", Id3.judged(c.disc))]
-		fixed = verdicts.keep_oks(|(name, j)| match j { Fix(raw, how) => Ok(JsonOut.obj([("field", JsonOut.str(name)), ("raw", JsonOut.str(raw)), ("how", JsonOut.str(how))])), _ => Err(None) })
-		invalid = verdicts.keep_oks(|(name, j)| match j { Bad(raw) => Ok(JsonOut.obj([("field", JsonOut.str(name)), ("raw", JsonOut.str(raw))])), _ => Err(None) })
+		fixed = verdicts.keep_oks(|(name, j)| match j { Repaired(raw, how) => Ok(JsonOut.obj([("field", JsonOut.str(name)), ("raw", JsonOut.str(raw)), ("how", JsonOut.str(how))])), _ => Err(None) })
+		invalid = verdicts.keep_oks(|(name, j)| match j { Unusable(raw) => Ok(JsonOut.obj([("field", JsonOut.str(name)), ("raw", JsonOut.str(raw))])), _ => Err(None) })
 		JsonOut.obj(
 			pairs
 				.concat(if (fixed.is_empty()) [] else [("fixed", JsonOut.arr(fixed))])
