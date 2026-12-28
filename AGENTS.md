@@ -1,0 +1,122 @@
+# Working on tags
+
+`tags` reads the metadata in music files and prints it as text or JSON. The
+README says what it does for people; this file says how it's built and the
+rules for changing it.
+
+## Hard rules
+
+- Read only. The tool never writes to a file it reads, and nothing you run
+  while working on it may write to, move or delete anything in a music
+  library. Test on copies or on the synthetic fixtures.
+- Report, don't guess. A value that can be repaired by a known rule is
+  `Fixed` with the raw text kept; a value that can't be read is `Invalid`
+  with the raw text kept. Nothing is silently dropped or invented.
+- One file, one reading. Combining several tags, or tags with a library's
+  records, is a later tool's job (see "Merge stage" in `../docs/notes.md`).
+  `tags` gives each tag's own clean record.
+- Output must not change by accident. Before and after any refactor, compare
+  `--json` output over a set of real files (see Testing).
+
+## Shape
+
+    file ──► Go host: find byte regions ──► Roc: parse each region ──► JSON ──► Go: print
+                (never reads audio)            (pure, bounds-checked)
+
+- **Go host (`host/`)** opens the file, finds where each tag sits, reads only
+  those bytes, and hands each region to Roc. It decodes the JSON into typed
+  structs and prints the full, brief, check or JSON view, with the cover.
+- **Roc** parses one region at a time and returns JSON. It never sees a path
+  or does I/O. Two entry points cross into C: `roc_parse` (bytes in, JSON
+  out) and `roc_cover` (bytes in, picture bytes out).
+- `host/roc_runtime.c` holds the Roc runtime symbols and the calls into Roc.
+  `host/roc_archive.go` is generated: it holds the archive's hash so Go
+  relinks when the Roc library changes.
+
+## Roc modules
+
+- `Model.roc`: every shared type (`Tag`, `Frame`, `Body`, `Clean`, `Field`,
+  `Fix`, `Date`, `MusicalKey`, `Rating`, `Position`) and the helpers that
+  build clean values. Read this first.
+- `Bytes.roc`: reading numbers and text out of bytes, encodings, and the
+  encoding repairs shared by every format.
+- `Tags.roc`: picks the parser by magic bytes, runs the UTF-8 repair pass for
+  APE, FLAC and MP4, writes JSON, and extracts covers.
+- `Id3.roc` (ID3v2, Enhanced TAG, ID3v1), `Ape.roc`, `Lyrics3.roc`,
+  `Flac.roc`, `Mp4.roc`: one parser each, all producing the same `Tag`.
+- `JsonOut.roc` escapes and assembles JSON; `Names.roc` holds the genre,
+  picture type and ID3v2.2 frame ID tables.
+
+Every parser turns damage into a warning on the frame or tag and carries on.
+A parser must never crash on any input: every read is bounds-checked, and
+unsigned arithmetic uses `Bytes.sat_sub` where it could go below zero.
+
+## Types worth knowing
+
+- `Field(a)`: `Missing`, `Known(a)`, `Fixed({ value, raw, how })` or
+  `Invalid(raw)`. Clean text, dates, positions, tempo, key and energy use it.
+- `Fix` is a closed union of repair kinds. Adding one means adding its
+  kebab-case name in `Model.fix_name` and, if it's user-facing, a line in
+  the README.
+- `Date`, `MusicalKey`, `StarCount` and `Percentage` are opaque with checked
+  constructors: an out-of-range value can't be built.
+- Where the source has a limited set of variants (tag kinds, APE versions),
+  use a union, not a number or a string.
+
+## Region finding (Go)
+
+`host/regions.go`. Finds, in order: stacked ID3v2 tags at the start (and one
+more after a gap of up to 4 KB), an APE header or FLAC metadata or an MP4
+`moov` box, then the end tags (ID3v1, Enhanced TAG, APE, Lyrics3, appended
+ID3v2.4, footerless appended ID3v2.3). `--deep` scans the whole file for
+tags in the middle.
+
+Limits that keep a damaged file from eating memory: 64 MB for APE and FLAC
+metadata and for `moov`, 25 megapixels for a cover. Non-regular files are
+refused before they're opened.
+
+Unless `--cover` is given, ID3v2 picture frames are read sparsely: the first
+kilobyte, with the rest left zero, so sizes and positions don't change.
+Wherever that could misread the layout, `sparseID3` reads the whole tag.
+
+## Building
+
+    ./build.sh
+
+Runs `roc check`, `roc test` for each module, regenerates the C glue,
+builds `lib/<target>/libapp.a`, writes `host/roc_archive.go`, builds
+`./tags`, and runs `go test`. Look at the whole output: a `tail -1` can
+hide a compile error above it. Warnings fail `roc check` (exit 2),
+shadowing included, so a local can't reuse a name from an outer scope.
+
+## Testing
+
+- Roc: `expect` blocks at the bottom of each module, on byte-level
+  fixtures. `roc test Module.roc`.
+- Go: `host/main_test.go` builds synthetic files with every kind of tag and
+  checks the whole command, including exit codes, the views, stdin lists,
+  cover modes, and that every Roc allocation is released.
+- Real files: keep a list of files that cover the odd cases and compare
+  `./tags --json` before and after a change with `jq -S -c` on each line.
+  An unchanged output is the bar for any refactor.
+
+All fixtures are synthetic. Never commit real music or real tags.
+
+## Style
+
+- Roc: `../docs/roc-style.md` (from Richard Feldman's own code) and
+  `../docs/roc-notes.md` (what this project learned). In short: use the
+  strictest form that fits. A `map` is only a map, a `fold` only a fold, a
+  `match` only a choice; `match` over tuples instead of `else if` chains;
+  `while` only for byte cursors whose next step depends on what was just
+  read; guard clauses with `return`; never a flag carried through a fold.
+- Go: `gofmt`, small functions, typed structs for the JSON.
+- Comments say what the code does and why, never what it used to do.
+- American spelling. No em dashes in comments, docs or commit messages.
+- Commits: one change each, the message says what and why.
+
+## Exit codes
+
+BSD `sysexits`, chosen in `host/tag.go`: 0 ok, 64 usage, 65 problems found
+by `--check`, 66 can't open, 70 internal error, 74 I/O error. Across many
+files the most serious wins (`worse()`).

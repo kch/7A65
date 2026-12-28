@@ -35,11 +35,11 @@ file.
   -h        this help
 
 Exit status: 0 when every file was read (with or without tags), 65 when
---check found problems, 66 when a file can't be opened, 74 when reading one fails, 70 on an internal error, 64
-for bad usage.
+--check found problems, 66 when a file can't be opened, 74 when reading
+one fails, 70 on an internal error, 64 for bad usage.
 
 With no FILE, it reads the list of files from stdin, one per line or
-NUL-separated: fd -e mp3 | id3, or fd -0 -e mp3 | id3.
+NUL-separated: fd -e mp3 | tags, or fd -0 -e mp3 | tags.
 
 Formats read: ID3v1 and v1.1, Enhanced TAG, ID3v2.2, 2.3 and 2.4 (stacked at
 the start, or appended at the end), APEv1 and v2, Lyrics3 v1 and v2, FLAC
