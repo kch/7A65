@@ -16,7 +16,7 @@ Flac :: [].{
 		walked = Flac.read_blocks(bytes)
 		blocks = walked.blocks
 		first_comments = blocks.find_first_index(|b| b.kind == 4)
-		comments = blocks.find_first(|b| b.kind == 4).map_ok(|b| Flac.read_comments(b.data).comments) ?? []
+		comments = blocks.find_first(|b| b.kind == 4).map_ok(|b| Flac.read_comments(b.data, b.start).comments) ?? []
 		block_warnings = blocks.map_with_index(
 			|b, i| Model.texts_if([
 				(i == 0 and b.kind != 0, "the first metadata block is not STREAMINFO"),
@@ -55,7 +55,7 @@ Flac :: [].{
 			len = Bytes.be24(bytes, $pos + 1)
 			start = $pos + 4
 			room = Bytes.sat_sub(n, start)
-			$out = $out.append({ kind, len, room, data: bytes.sublist({ start, len: U64.min(len, room) }) })
+			$out = $out.append({ kind, start, len, room, data: bytes.sublist({ start, len: U64.min(len, room) }) })
 			if head >= 0x80 return { blocks: $out, end: Last }
 			$pos = start + len
 		}
@@ -67,7 +67,7 @@ Flac :: [].{
 	block_frames : Block -> List(Model.Frame)
 	block_frames = |b| {
 		short = Model.texts_if([(b.len > b.room, "block says ${b.len.to_str()} bytes, ${b.room.to_str()} left in the metadata")])
-		frame = |warnings, body| { id: Flac.block_name(b.kind), size: b.len, flags: [], warnings: short.concat(warnings), encoding: Missing, body }
+		frame = |warnings, body| { id: Flac.block_name(b.kind), offset: b.start, size: b.len, flags: [], warnings: short.concat(warnings), encoding: Missing, body }
 		match b.kind {
 			0 => {
 				info = Flac.read_streaminfo(b.data)
@@ -76,7 +76,7 @@ Flac :: [].{
 			1 => [frame([], Unknown({ preview: "padding" }))]
 			2 => [frame([], Unknown({ preview: Flac.peek(b.data.take_first(4)) }))]
 			4 => {
-				block = Flac.read_comments(b.data)
+				block = Flac.read_comments(b.data, b.start)
 				[{ ..frame(block.warnings, Text([Model.plain(block.vendor)])), encoding: Known(Utf8) }].concat(block.comments.map(|c| c.frame))
 			}
 			6 => {
@@ -122,10 +122,10 @@ Flac :: [].{
 		}
 	}
 
-	## The vendor string and the comments of a VORBIS_COMMENT block. Lengths
-	## are 32-bit little-endian. Each comment comes with its frame and, for
-	## the summary, its key in capitals.
-	read_comments = |d| {
+	## The vendor string and the comments of a VORBIS_COMMENT block whose data
+	## starts at `base` in the region. Lengths are 32-bit little-endian. Each
+	## comment comes with its frame and, for the summary, its key in capitals.
+	read_comments = |d, base| {
 		n = d.len()
 		vendor_len = Bytes.le32(d, 0)
 		vendor = Bytes.utf8(d.sublist({ start: 4, len: vendor_len }))
@@ -141,7 +141,7 @@ Flac :: [].{
 			room = Bytes.sat_sub(n, start)
 			raw = d.sublist({ start, len: U64.min(len, room) })
 			cut = Model.texts_if([(len > room, "comment says ${len.to_str()} bytes, ${room.to_str()} left in the block")])
-			$comments = $comments.append(Flac.read_comment(raw, len, cut))
+			$comments = $comments.append(Flac.read_comment(raw, base + start, len, cut))
 			$pos = start + len
 		}
 		short = Model.texts_if([($comments.len() < count or $pos > n, "malformed comment block: ${count.to_str()} comments declared, ${$comments.len().to_str()} read")])
@@ -150,7 +150,7 @@ Flac :: [].{
 
 	## One "KEY=value" comment. Pictures some writers put in comments as
 	## base64 are reported by size, not repeated in the output.
-	read_comment = |raw, len, cut| {
+	read_comment = |raw, offset, len, cut| {
 		split = match raw.split_first(0x3D) {
 			Ok({ before, after }) => { key: before, value: after, warnings: [] }
 			Err(_) => { key: [], value: raw, warnings: ["comment without \"=\""] }
@@ -168,7 +168,7 @@ Flac :: [].{
 		{
 			key: upper,
 			value: if (picture) "" else value.text.trim(),
-			frame: { id: key.text, size: len, flags: [], warnings: cut.concat(split.warnings).concat(bad), encoding, body },
+			frame: { id: key.text, offset, size: len, flags: [], warnings: cut.concat(split.warnings).concat(bad), encoding, body },
 		}
 	}
 
@@ -324,9 +324,10 @@ Flac :: [].{
 			.concat(data)
 }
 
-## One metadata block as read: its type, its declared length, the bytes
-## left in the region after its header, and its data as far as it goes.
-Block : { kind : U8, len : U64, room : U64, data : List(U8) }
+## One metadata block as read: its type, where its data starts in the
+## region, its declared length, the bytes left in the region after its header,
+## and its data as far as it goes.
+Block : { kind : U8, start : U64, len : U64, room : U64, data : List(U8) }
 
 expect {
 	comments = [

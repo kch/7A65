@@ -84,6 +84,13 @@ unsigned arithmetic uses `Bytes.sat_sub` where it could go below zero.
   (`stored`), the stored bytes and the `Fix`. `Model.plain` builds a value
   that needed none. In the JSON a plain value is `{"text"}`, a repaired one
   `{"text", "stored", "bytes", "fix"}`, with the bytes in lowercase hex.
+- `Frame`: one frame, field, item or comment. Its `offset`, from the start
+  of the tag region, is where the bytes its `size` counts begin as stored:
+  an ID3v2 frame's data after its header, an APE item's value, a FLAC
+  block's or comment's data after its length, a whole MP4 item box. With
+  the tag's own offset, a consumer can read any frame from the file. In an
+  ID3v2.2 or 2.3 tag unsynchronized as a whole, the stored bytes still hold
+  the 0x00 bytes resync drops.
 - `TextEncoding`: the encoding a frame of text values declares (`latin-1`,
   `utf-16`, `utf-16be`, `utf-8` in the JSON's `encoding`). Frames that hold
   no stored text have none.

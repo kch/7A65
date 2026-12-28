@@ -138,3 +138,60 @@ func TestMidTagsDontOverlap(t *testing.T) {
 		t.Errorf("tags at %v, want one at %d", offs, outer)
 	}
 }
+
+// A frame's offset, added to its tag's, is where the bytes its size counts
+// start in the file, in every kind of tag: ID3v2 frame data, APE item
+// values, FLAC blocks and comments, MP4 item boxes, Lyrics3 fields and ID3v1
+// fields.
+func TestFrameOffsets(t *testing.T) {
+	audio := bytes.Repeat([]byte{0xFF, 0xFB, 0x90, 0x00}, 100)
+	apic := append(append([]byte{0}, "image/jpeg\x00\x03front\x00"...), bytes.Repeat([]byte{0xAB}, 3000)...)
+	flac := append([]byte("fLaC"), flacBlock(0, false, streaminfo())...)
+	flac = append(flac, flacBlock(4, true, vorbisComments("TITLE=Flac Title", "ARTIST=Someone"))...)
+	files := [][]byte{
+		bytes.Join([][]byte{
+			v23Tag(frame23("TIT2", text("Start")), frame23("APIC", apic)),
+			audio,
+			apeTag(apeItem("Title", 0, "APE Title")),
+			lyrics3v2([2]string{"IND", "10"}, [2]string{"ETT", "Lyrics Title"}),
+			v24Appended(frame24("TIT2", text("Appended"))),
+			v1("V1 Title", 4, 17),
+		}, nil),
+		append(flac, audio...),
+		bytes.Join([][]byte{mp4Ftyp, mp4Moov(mp4Items...), mp4Mdat}, nil),
+	}
+	for i, file := range files {
+		r := runJSON(t, writeFile(t, "o.bin", file))[0]
+		frames := 0
+		for _, tag := range r.Tags {
+			for _, f := range tag.Frames {
+				at := tag.Offset + f.Offset
+				got := file[at : at+f.Size]
+				var want []byte
+				switch {
+				case tag.Kind == "id3v2":
+					// The frame's header, which names it, ends where its data starts.
+					got, want = file[at-10:at-6], []byte(f.ID)
+				case tag.Kind == "ape" || tag.Kind == "lyrics3":
+					want = []byte(f.Values[0].Text)
+				case tag.Kind == "flac" && f.Type == "text" && f.ID != "VORBIS_COMMENT" && f.ID != "STREAMINFO":
+					want = []byte(f.ID + "=" + f.Values[0].Text)
+				case tag.Kind == "mp4":
+					// The item box's kind, read as Latin-1.
+					got, want = []byte(string([]rune{rune(got[4]), rune(got[5]), rune(got[6]), rune(got[7])})), []byte(f.ID)
+				case tag.Kind == "id3v1" && f.ID == "title":
+					got, want = file[at:at+8], []byte("V1 Title")
+				default:
+					continue
+				}
+				frames++
+				if !bytes.Equal(got, want) {
+					t.Errorf("file %d, %s %s at %d: %q, want %q", i, tag.Kind, f.ID, at, got, want)
+				}
+			}
+		}
+		if frames < 2 {
+			t.Errorf("file %d: only %d frames checked", i, frames)
+		}
+	}
+}

@@ -149,6 +149,7 @@ Tags :: [].{
 	frame_json = |f| {
 		base = [
 			("id", JsonOut.str(f.id)),
+			("offset", JsonOut.num(f.offset)),
 			("size", JsonOut.num(f.size)),
 			("flags", JsonOut.strs(f.flags)),
 			("warnings", JsonOut.strs(f.warnings)),
@@ -330,7 +331,7 @@ expect {
 			.concat(frame("PIC", [0].concat("JPG".to_utf8()).concat([3, 0, 9, 9])))
 	tag = [0x49, 0x44, 0x33, 2, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames)
 	t = Tags.read(tag)
-	pic = (t.frames.get(2) ?? { id: "", size: 0, flags: [], warnings: [], encoding: Missing, body: Encrypted })
+	pic = (t.frames.get(2) ?? { id: "", offset: 0, size: 0, flags: [], warnings: [], encoding: Missing, body: Encrypted })
 	t.kind == Id3v2({ major: 2, revision: 0 })
 		and t.clean.title == Known("Old Title")
 		and t.clean.artist == Known("Old Artist")
@@ -376,10 +377,10 @@ expect {
 # A text frame's JSON names its encoding after its type; a frame with no
 # encoding names none.
 expect {
-	text = Tags.frame_json({ id: "TPE1", size: 4, flags: [], warnings: [], encoding: Known(Utf16Be), body: Text([Model.plain("a")]) })
-	url = Tags.frame_json({ id: "WOAR", size: 4, flags: [], warnings: [], encoding: Missing, body: Url("u") })
-	text == "{\"id\":\"TPE1\",\"size\":4,\"flags\":[],\"warnings\":[],\"type\":\"text\",\"encoding\":\"utf-16be\",\"values\":[{\"text\":\"a\"}]}"
-		and url == "{\"id\":\"WOAR\",\"size\":4,\"flags\":[],\"warnings\":[],\"type\":\"url\",\"url\":\"u\"}"
+	text = Tags.frame_json({ id: "TPE1", offset: 10, size: 4, flags: [], warnings: [], encoding: Known(Utf16Be), body: Text([Model.plain("a")]) })
+	url = Tags.frame_json({ id: "WOAR", offset: 24, size: 4, flags: [], warnings: [], encoding: Missing, body: Url("u") })
+	text == "{\"id\":\"TPE1\",\"offset\":10,\"size\":4,\"flags\":[],\"warnings\":[],\"type\":\"text\",\"encoding\":\"utf-16be\",\"values\":[{\"text\":\"a\"}]}"
+		and url == "{\"id\":\"WOAR\",\"offset\":24,\"size\":4,\"flags\":[],\"warnings\":[],\"type\":\"url\",\"url\":\"u\"}"
 }
 
 # UTF-8 encoded twice in MP4 UTF-16 text keeps the 16-bit units it was stored

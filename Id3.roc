@@ -59,7 +59,11 @@ Id3 :: [].{
 			_ => 0
 		}
 		walked = Id3.read_frames(body, start, major, tag_unsync)
-		frames = walked.frames
+		# Frames say where their data starts in the body; past the header,
+		# and past the bytes resync dropped, is where it starts in the region.
+		data_starts = walked.frames.map(|fr| fr.offset)
+		places = if (tag_unsync and major < 4) Id3.stored_positions(stored, data_starts) else data_starts
+		frames = List.map2(walked.frames, places, |fr, place| { ..fr, offset: 10 + place })
 		ext_warning = Model.texts_if([(start > body.len(), "extended header runs past the tag; frames not read")])
 		{
 			kind: Id3v2({ major, revision }),
@@ -117,7 +121,7 @@ Id3 :: [].{
 		data_start = pos + header
 		room = Bytes.sat_sub(n, data_start)
 		data = body.sublist({ start: data_start, len: U64.min(size, room) })
-		parsed = Id3.read_frame(major, Bytes.latin1(id_bytes), size, f1, f2, data, tag_unsync)
+		parsed = Id3.read_frame(major, Bytes.latin1(id_bytes), data_start, size, f1, f2, data, tag_unsync)
 		damage = Model.texts_if([
 			(odd_id, "unreadable frame ID, kept because its size lands on the next frame"),
 			(size > room, "frame says ${size.to_str()} bytes, ${room.to_str()} left in tag"),
@@ -177,18 +181,20 @@ Id3 :: [].{
 		_ => False
 	}
 
-	read_frame : U8, Str, U64, U8, U8, List(U8), Bool -> Model.Frame
-	read_frame = |major, id, size, f1, f2, data, tag_unsync| match major {
+	## One frame from its ID, where its data starts, its size, its flag bytes
+	## and its data.
+	read_frame : U8, Str, U64, U64, U8, U8, List(U8), Bool -> Model.Frame
+	read_frame = |major, id, offset, size, f1, f2, data, tag_unsync| match major {
 		2 => {
 			got = Id3.read_body(major, id, data)
-			{ id, size, flags: [], warnings: got.warnings, encoding: got.encoding, body: got.body }
+			{ id, offset, size, flags: [], warnings: got.warnings, encoding: got.encoding, body: got.body }
 		}
-		3 => Id3.read_v23_frame(id, size, f1, f2, data)
-		_ => Id3.read_v24_frame(id, size, f1, f2, data, tag_unsync)
+		3 => Id3.read_v23_frame(id, offset, size, f1, f2, data)
+		_ => Id3.read_v24_frame(id, offset, size, f1, f2, data, tag_unsync)
 	}
 
-	read_v23_frame : Str, U64, U8, U8, List(U8) -> Model.Frame
-	read_v23_frame = |id, size, f1, f2, data| {
+	read_v23_frame : Str, U64, U64, U8, U8, List(U8) -> Model.Frame
+	read_v23_frame = |id, offset, size, f1, f2, data| {
 		compressed = Id3.flag_set(f2, 0x80)
 		encrypted = Id3.flag_set(f2, 0x40)
 		grouped = Id3.flag_set(f2, 0x20)
@@ -206,11 +212,11 @@ Id3 :: [].{
 			(_, True) => { body: Compressed({ decompressed: Known(Bytes.be32(data, 0)), data: data.drop_first(skip) }), encoding: Missing, warnings: [] }
 			_ => Id3.read_body(3, id, data.drop_first(skip))
 		}
-		{ id, size, flags, warnings: got.warnings, encoding: got.encoding, body: got.body }
+		{ id, offset, size, flags, warnings: got.warnings, encoding: got.encoding, body: got.body }
 	}
 
-	read_v24_frame : Str, U64, U8, U8, List(U8), Bool -> Model.Frame
-	read_v24_frame = |id, size, f1, f2, data, tag_unsync| {
+	read_v24_frame : Str, U64, U64, U8, U8, List(U8), Bool -> Model.Frame
+	read_v24_frame = |id, offset, size, f1, f2, data, tag_unsync| {
 		grouped = Id3.flag_set(f2, 0x40)
 		compressed = Id3.flag_set(f2, 0x08)
 		encrypted = Id3.flag_set(f2, 0x04)
@@ -241,7 +247,7 @@ Id3 :: [].{
 			_ => Id3.read_body(4, id, payload)
 		}
 		warnings = got.warnings.concat(Model.texts_if([(raw_anyway, "unsynchronization flag set, but the data was written raw; read as stored")]))
-		{ id, size, flags, warnings, encoding: got.encoding, body: got.body }
+		{ id, offset, size, flags, warnings, encoding: got.encoding, body: got.body }
 	}
 
 	## A text frame's body read with its values checked and repaired; Err for
@@ -431,11 +437,11 @@ Id3 :: [].{
 		track = Bytes.byte(b, 126).to_u64()
 		genre_number = Bytes.byte(b, 127).to_u64()
 		genre = if (genre_number == 255) "" else Names.genre(genre_number) ?? ""
-		plain = |id, value| { id, size: 0, flags: [], warnings: [], encoding: Missing, body: Field(Model.plain(value)) }
+		plain = |id, offset, value| { id, offset, size: 0, flags: [], warnings: [], encoding: Missing, body: Field(Model.plain(value)) }
 		frames =
-			[Id3.v1_frame("title", title), Id3.v1_frame("artist", artist), Id3.v1_frame("album", album), Id3.v1_frame("year", year), Id3.v1_frame("comment", comment)]
-				.concat(if (v11) [plain("track", track.to_str())] else [])
-				.append(plain("genre", if (genre_number == 255) "" else "${genre_number.to_str()} ${if (genre == "") "Unknown" else genre}"))
+			[Id3.v1_frame("title", 3, title), Id3.v1_frame("artist", 33, artist), Id3.v1_frame("album", 63, album), Id3.v1_frame("year", 93, year), Id3.v1_frame("comment", 97, comment)]
+				.concat(if (v11) [plain("track", 126, track.to_str())] else [])
+				.append(plain("genre", 127, if (genre_number == 255) "" else "${genre_number.to_str()} ${if (genre == "") "Unknown" else genre}"))
 		{
 			kind: Id3v1({ track: v11 }),
 			size: b.len(),
@@ -472,20 +478,20 @@ Id3 :: [].{
 		genre = Id3.v1_text(b, 185, 30)
 		start = Id3.v1_text(b, 215, 6)
 		end = Id3.v1_text(b, 221, 6)
-		plain = |id, value| { id, size: 0, flags: [], warnings: [], encoding: Missing, body: Field(Model.plain(value)) }
+		plain = |id, offset, value| { id, offset, size: 0, flags: [], warnings: [], encoding: Missing, body: Field(Model.plain(value)) }
 		{
 			kind: EnhancedTag,
 			size: b.len(),
 			flags: [],
 			warnings: if (b.len() < 227) ["Enhanced TAG is ${b.len().to_str()} bytes, not 227"] else [],
 			frames: [
-				Id3.v1_frame("title", title),
-				Id3.v1_frame("artist", artist),
-				Id3.v1_frame("album", album),
-				plain("speed", speed),
-				Id3.v1_frame("genre", genre),
-				Id3.v1_frame("start", start),
-				Id3.v1_frame("end", end),
+				Id3.v1_frame("title", 4, title),
+				Id3.v1_frame("artist", 64, artist),
+				Id3.v1_frame("album", 124, album),
+				plain("speed", 184, speed),
+				Id3.v1_frame("genre", 185, genre),
+				Id3.v1_frame("start", 215, start),
+				Id3.v1_frame("end", 221, end),
 			],
 			clean: {
 				..Model.empty_clean,
@@ -553,10 +559,10 @@ Id3 :: [].{
 		Err(_) => []
 	}
 
-	## A frame for one fixed text field, with its repair. The format says
-	## Latin-1.
-	v1_frame : Str, Model.TextValue -> Model.Frame
-	v1_frame = |id, t| { id, size: 0, flags: [], warnings: [], encoding: Known(Latin1), body: Field(t) }
+	## A frame for one fixed text field at `offset`, with its repair. The
+	## format says Latin-1.
+	v1_frame : Str, U64, Model.TextValue -> Model.Frame
+	v1_frame = |id, offset, t| { id, offset, size: 0, flags: [], warnings: [], encoding: Known(Latin1), body: Field(t) }
 
 	## The clean value of one fixed text field: missing when empty, fixed when
 	## repaired.
@@ -860,12 +866,41 @@ Id3 :: [].{
 	syncsafe : List(U8), U64 -> U64
 	syncsafe = |b, i| [0, 1, 2, 3].fold(0, |acc, k| acc * 128 + U8.bitwise_and(Bytes.byte(b, i + k), 0x7F).to_u64())
 
+	## Where each of the ascending positions in resynchronized bytes sits in
+	## the stored bytes they came from: past every 0x00 that resync dropped
+	## before it. A position past the stored bytes keeps its distance past
+	## their end.
+	stored_positions : List(U8), List(U64) -> List(U64)
+	stored_positions = |stored, positions| {
+		var $raw = 0
+		var $out = 0
+		var $places = []
+		for p in positions {
+			while $out < p and $raw < stored.len() {
+				if !Id3.dropped(stored, $raw) {
+					$out = $out + 1
+				}
+				$raw = $raw + 1
+			}
+			# A 0x00 dropped right here comes before the byte at the position.
+			while $raw < stored.len() and Id3.dropped(stored, $raw) {
+				$raw = $raw + 1
+			}
+			$places = $places.append($raw + Bytes.sat_sub(p, $out))
+		}
+		$places
+	}
+
+	## True when resync drops the byte at `i`: a 0x00 right after a 0xFF.
+	dropped : List(U8), U64 -> Bool
+	dropped = |b, i| i > 0 and Bytes.byte(b, i) == 0 and Bytes.byte(b, i - 1) == 0xFF
+
 	## Undoes unsynchronization: every 0xFF 0x00 pair loses its 0x00.
 	resync : List(U8) -> List(U8)
 	resync = |b| {
 		# A dropped byte is 0x00, never 0xFF, so looking back at the input
 		# byte is the same as looking back at the output: FF 00 00 keeps one 00.
-		b.fold_with_index(List.with_capacity(b.len()), |out, x, i| if (x == 0 and i > 0 and Bytes.byte(b, i - 1) == 0xFF) out else out.append(x))
+		b.fold_with_index(List.with_capacity(b.len()), |out, x, i| if (Id3.dropped(b, i)) out else out.append(x))
 	}
 
 	## Frame IDs are capital letters and digits.
@@ -929,7 +964,7 @@ expect {
 		and Model.date_text(c) == Known("1999-12-24")
 		and Model.clean_year(c) == Known(1999)
 		and c.rating == Known(Popm(196))
-		and (t.frames.get(9) ?? { id: "", size: 0, flags: [], warnings: [], encoding: Missing, body: Encrypted }).body == Picture({ mime: "image/png", kind: 3, desc: "front", size: 4, data: [1, 2, 3, 4] })
+		and (t.frames.get(9) ?? { id: "", offset: 0, size: 0, flags: [], warnings: [], encoding: Missing, body: Encrypted }).body == Picture({ mime: "image/png", kind: 3, desc: "front", size: 4, data: [1, 2, 3, 4] })
 		and t.clean.pictures == 1
 }
 
@@ -947,7 +982,7 @@ expect {
 	size = frames.len()
 	tag = [0x49, 0x44, 0x33, 4, 0, 0].concat(ss(size)).concat(frames)
 	t = Id3.read(tag)
-	txxx = (t.frames.get(3) ?? { id: "", size: 0, flags: [], warnings: [], encoding: Missing, body: Encrypted })
+	txxx = (t.frames.get(3) ?? { id: "", offset: 0, size: 0, flags: [], warnings: [], encoding: Missing, body: Encrypted })
 	t.kind == Id3v2({ major: 4, revision: 0 })
 		and t.clean.artist == Known("One; Two")
 		and Model.date_text(t.clean) == Known("2001-02-03")
@@ -981,7 +1016,7 @@ expect {
 	frames = "TIT2".to_utf8().concat([0, 0, 0, 200, 0, 0, 0]).concat("Cut".to_utf8())
 	tag = [0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames)
 	t = Id3.read(tag)
-	f = (t.frames.get(0) ?? { id: "", size: 0, flags: [], warnings: [], encoding: Missing, body: Encrypted })
+	f = (t.frames.get(0) ?? { id: "", offset: 0, size: 0, flags: [], warnings: [], encoding: Missing, body: Encrypted })
 	f.warnings != [] and t.clean.title == Known("Cut")
 }
 
@@ -1216,7 +1251,7 @@ expect {
 	frame = "COMM".to_utf8().concat([0, 0, 0, body.len().to_u8_wrap(), 0, 0]).concat(body)
 	t = Id3.read([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, frame.len().to_u8_wrap()].concat(frame))
 	t.clean.comment == Fixed({ value: "Caf\u(e9)", raw: "Caf\u(c3)\u(a9)", how: Utf8AsLatin1 })
-		and (t.frames.first() ?? { id: "", size: 0, flags: [], warnings: [], encoding: Missing, body: Encrypted }).encoding == Known(Latin1)
+		and (t.frames.first() ?? { id: "", offset: 0, size: 0, flags: [], warnings: [], encoding: Missing, body: Encrypted }).encoding == Known(Latin1)
 }
 
 # In UTF-16 with a byte order mark, values after the first that leave the
@@ -1235,3 +1270,27 @@ expect {
 		and values([1, 0x41, 0, 0, 0, 0x42, 0]) == Text([{ text: "A", repair: Known({ stored: "A", bytes: [0x41, 0], how: Utf16WithoutBom }) }, Model.plain("B")])
 }
 expect Id3.text_values([0xFE, 0xFF, 0, 0x41, 0, 0, 0xFF, 0xFE, 0x42, 0], 1) == ["A", "B"]
+
+# Each frame's offset is where its data starts in the region: past the
+# header, the extended header and the frame headers before it. In a tag
+# unsynchronized as a whole, it is past the 0x00 bytes resync dropped too.
+expect {
+	frame = |id, body| id.to_utf8().concat([0, 0, 0, body.len().to_u8_wrap(), 0, 0]).concat(body)
+	frames = frame("TIT2", [0, 0x61]).concat(frame("TPE1", [0, 0x62]))
+	plain = Id3.read([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames))
+	ext = [0, 0, 0, 6, 0, 0, 0, 0, 0, 0].concat(frames)
+	extended = Id3.read([0x49, 0x44, 0x33, 3, 0, 0x40, 0, 0, 0, ext.len().to_u8_wrap()].concat(ext))
+	# FF 00 E0 is FF E0 resynchronized: one byte of TIT2's data is dropped.
+	unsynced = frame("TIT2", [0, 0xFF, 0xE0]).concat(frame("TPE1", [0, 0x62]))
+	stored = unsynced.sublist({ start: 0, len: 12 }).concat([0x00]).concat(unsynced.drop_first(12))
+	whole = Id3.read([0x49, 0x44, 0x33, 3, 0, 0x80, 0, 0, 0, stored.len().to_u8_wrap()].concat(stored))
+	plain.frames.map(|f| f.offset) == [20, 32]
+		and extended.frames.map(|f| f.offset) == [30, 42]
+		and whole.frames.map(|f| f.offset) == [20, 34]
+		and whole.frames.map(|f| f.body) == [Text([Model.plain("\u(ff)\u(e0)")]), Text([Model.plain("b")])]
+}
+
+expect Id3.stored_positions([0xFF, 0, 0xE0, 0xFF, 0, 0, 1], [0, 2, 3, 4, 9]) == [0, 3, 5, 6, 11]
+
+# ID3v1 fields sit at fixed offsets.
+expect Id3.read("TAG".to_utf8().concat(List.repeat(0, 30 + 30 + 30 + 4 + 28)).concat([0, 7, 17])).frames.map(|f| f.offset) == [3, 33, 63, 93, 97, 126, 127]

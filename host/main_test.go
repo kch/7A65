@@ -283,8 +283,8 @@ func TestTextValueJSON(t *testing.T) {
 	for _, want := range []string{
 		`"type":"text","encoding":"latin-1","values":[{"text":"Jardin"}]`,
 		`"type":"text","encoding":"utf-8","values":[{"text":"Brüxsel","stored":"BrÃ¼xsel","bytes":"4272c383c2bc7873656c","fix":"double-encoded-utf8"}]`,
-		`"id":"title","size":0,"flags":[],"warnings":[],"type":"field","encoding":"latin-1","values":[{"text":"V1 Title"}]`,
-		`"id":"track","size":0,"flags":[],"warnings":[],"type":"field","values":[{"text":"4"}]`,
+		`"id":"title","offset":3,"size":0,"flags":[],"warnings":[],"type":"field","encoding":"latin-1","values":[{"text":"V1 Title"}]`,
+		`"id":"track","offset":126,"size":0,"flags":[],"warnings":[],"type":"field","values":[{"text":"4"}]`,
 	} {
 		if !strings.Contains(line, want) {
 			t.Errorf("JSON lacks %s:\n%s", want, line)

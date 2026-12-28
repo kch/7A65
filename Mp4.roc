@@ -145,6 +145,7 @@ Mp4 :: [].{
 		{
 			id,
 			desc,
+			offset: entry.start,
 			size: entry.end - entry.start,
 			types: datas.keep_oks(|d| d.code).fold([], |seen, code| if (seen.contains(code)) seen else seen.append(code)),
 			values: datas.join_map(|d| d.values),
@@ -258,7 +259,7 @@ Mp4 :: [].{
 	frames_of : Item -> List(Model.Frame)
 	frames_of = |item| {
 		flags = item.types.map(Mp4.type_name)
-		frame = |body| { id: item.id, size: item.size, flags, warnings: item.warnings, encoding: Missing, body }
+		frame = |body| { id: item.id, offset: item.offset, size: item.size, flags, warnings: item.warnings, encoding: Missing, body }
 		texts = item.values.map(|v| Mp4.value_text(item.id, v))
 		joined = Str.join_with(texts, "; ")
 		if item.id == "covr" and !item.values.is_empty() {
@@ -474,9 +475,10 @@ Mp4 :: [].{
 
 Atom : { kind : Str, start : U64, body : U64, end : U64 }
 
-## One ilst item. `contents` names the boxes in it other than data, mean and
-## name, or previews its bytes when they are not boxes.
-Item : { id : Str, desc : Str, size : U64, types : List(U64), values : List(Value), contents : Str, warnings : List(Str) }
+## One ilst item: where its box starts in the moov region and its size,
+## header included. `contents` names the boxes in it other than data, mean
+## and name, or previews its bytes when they are not boxes.
+Item : { id : Str, desc : Str, offset : U64, size : U64, types : List(U64), values : List(Value), contents : Str, warnings : List(Str) }
 
 Value : [
 	Text(Str),
@@ -589,7 +591,7 @@ expect {
 		and bodies.get(2) == Ok(Picture({ mime: "image/png", kind: 3, desc: "", size: 5, data: [0x89, 0x50, 0x4E, 0x47, 9] }))
 		and bodies.get(3) == Ok(UserText({ desc: "com.apple.iTunes:initialkey", values: [Model.plain("Am")] }))
 		and t.clean.key == Model.key_from(Known("Am"))
-		and (t.frames.get(2) ?? { id: "", size: 0, flags: [], warnings: [], encoding: Missing, body: Unknown({ preview: "" }) }).flags == ["png"]
+		and (t.frames.get(2) ?? { id: "", offset: 0, size: 0, flags: [], warnings: [], encoding: Missing, body: Unknown({ preview: "" }) }).flags == ["png"]
 }
 
 # QuickTime-style meta, with no version and flags before hdlr.

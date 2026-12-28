@@ -105,9 +105,10 @@ Model :: [].{
 
 	## One frame of an ID3v2 tag, or one field of a fixed-layout tag. A frame
 	## that could not be read keeps its ID and size, with warnings saying why.
-	## A frame of text values has the encoding its format declares for them;
-	## other frames have none.
-	Frame : { id : Str, size : U64, flags : List(Str), warnings : List(Str), encoding : Opt(TextEncoding), body : Body }
+	## Its offset, from the start of the tag region, is where the bytes its
+	## size counts begin in the region as stored. A frame of text values has
+	## the encoding its format declares for them; other frames have none.
+	Frame : { id : Str, offset : U64, size : U64, flags : List(Str), warnings : List(Str), encoding : Opt(TextEncoding), body : Body }
 
 	## What a frame holds, by what its ID says it is.
 	Body : [

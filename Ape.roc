@@ -26,7 +26,7 @@ Ape :: [].{
 		tag_flags = Bytes.le32(bytes, at + 20)
 		start = if (has_header) 32 else 0
 		end = if (has_footer) n - 32 else n
-		walked = Ape.read_items(bytes.sublist({ start, len: Bytes.sat_sub(end, start) }), count, number)
+		walked = Ape.read_items(bytes.sublist({ start, len: Bytes.sat_sub(end, start) }), start, count, number)
 		flags = Model.texts_if([(has_header, "header"), (has_footer, "footer"), (Ape.flag(tag_flags, 0), "read-only")])
 		version_warning = match (n < 32 or !Ape.magic_at(bytes, at), number) {
 			(True, _) => ["region is shorter than an APE header"]
@@ -57,13 +57,13 @@ Ape :: [].{
 		}
 	}
 
-	## The items in `d`, each as a frame and, unless it is a locator, as key
-	## and values for the clean record.
-	read_items = |d, count, number| {
+	## The items in `d`, which starts at `base` in the region, each as a frame
+	## and, unless it is a locator, as key and values for the clean record.
+	read_items = |d, base, count, number| {
 		var $pos = 0
 		var $read = []
 		while $read.len() < count and $pos + 8 < d.len() {
-			match Ape.item_at(d, $pos, number) {
+			match Ape.item_at(d, base, $pos, number) {
 				Read(item, next) => {
 					$read = $read.append(item)
 					$pos = next
@@ -77,7 +77,7 @@ Ape :: [].{
 
 	## The item at `pos` and where the next one starts, or Unended when its
 	## key has no end.
-	item_at = |d, pos, number| {
+	item_at = |d, base, pos, number| {
 		size = Bytes.le32(d, pos)
 		item_flags = Bytes.le32(d, pos + 4)
 		key_start = pos + 8
@@ -100,7 +100,7 @@ Ape :: [].{
 			((kind == 0 or kind == 2) and !utf8 and number != 1000, "not valid UTF-8, read as Latin-1"),
 			(kind == 3, "reserved item type, shown as binary"),
 		])
-		frame = |more_flags, body| { id: Bytes.latin1(key_bytes), size, flags: flags.concat(more_flags), warnings: notes, encoding: Missing, body }
+		frame = |more_flags, body| { id: Bytes.latin1(key_bytes), offset: base + data_start, size, flags: flags.concat(more_flags), warnings: notes, encoding: Missing, body }
 		next = data_start + size
 		match kind {
 			0 => {

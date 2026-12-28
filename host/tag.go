@@ -149,7 +149,9 @@ type Raw struct {
 // comment or metadata block of a FLAC file. Which fields are set depends on
 // Type.
 type Frame struct {
-	ID          string      `json:"id"`
+	ID string `json:"id"`
+	// Where the bytes Size counts start, from the start of the tag.
+	Offset      int64       `json:"offset"`
 	Size        int64       `json:"size"`
 	Flags       []string    `json:"flags"`
 	Warnings    []string    `json:"warnings"`

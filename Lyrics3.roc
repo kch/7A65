@@ -42,7 +42,7 @@ Lyrics3 :: [].{
 			size: bytes.len(),
 			flags: [],
 			warnings: [],
-			frames: [{ id: "LYR", size: lyrics.len(), flags: [], warnings: [], encoding: Known(Latin1), body: Text([Model.plain(Bytes.latin1(lyrics))]) }],
+			frames: [{ id: "LYR", offset: 11, size: lyrics.len(), flags: [], warnings: [], encoding: Known(Latin1), body: Text([Model.plain(Bytes.latin1(lyrics))]) }],
 			clean: Lyrics3.clean([{ id: "LYR", value: Bytes.latin1(lyrics) }]),
 		}
 	}
@@ -58,7 +58,8 @@ Lyrics3 :: [].{
 					room = n - ($pos + 8)
 					value = Bytes.latin1(d.sublist({ start: $pos + 8, len: U64.min(size, room) }))
 					notes = if (size > room) ["field says ${size.to_str()} bytes, ${room.to_str()} left in tag"] else []
-					$read = $read.append({ id: Bytes.latin1(d.sublist({ start: $pos, len: 3 })), size, value, notes })
+					# The fields start 11 bytes into the region, after "LYRICSBEGIN".
+					$read = $read.append({ id: Bytes.latin1(d.sublist({ start: $pos, len: 3 })), offset: 11 + $pos + 8, size, value, notes })
 					$pos = $pos + 8 + size
 				}
 				_ => return { read: $read, warnings: ["unreadable field at byte ${($pos + 11).to_str()}, rest of tag skipped"] }
@@ -68,7 +69,7 @@ Lyrics3 :: [].{
 	}
 
 	## The frame for one version 2 field.
-	frame_of = |f| { id: f.id, size: f.size, flags: [], warnings: f.notes, encoding: Known(Latin1), body: Text([Model.plain(f.value)]) }
+	frame_of = |f| { id: f.id, offset: f.offset, size: f.size, flags: [], warnings: f.notes, encoding: Known(Latin1), body: Text([Model.plain(f.value)]) }
 
 	## The tag's size field as written, for warnings.
 	size_text : List(U8) -> Str
