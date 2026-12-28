@@ -25,6 +25,35 @@ const (
 	maxTail    = 16
 )
 
+// The ID3v2 tag header, which a footer mirrors, and its flag bits (ID3v2
+// section 3.1). extSizeLen is the extended header's size field. frameHeader
+// is an ID3v2.3 or 2.4 frame header: ID, size and two flag bytes.
+const (
+	id3Header   = 10
+	frameHeader = 10
+	id3Unsync   = 0x80
+	id3Extended = 0x40
+	id3Footer   = 0x10
+	extSizeLen  = 4
+)
+
+// The frame header's format flag bits, the ones that put something before a
+// frame's data or change how it is stored: ID3v2.3 section 3.3.1, ID3v2.4
+// section 4.1.2.
+const (
+	v23Compressed = 0x80
+	v23Encrypted  = 0x40
+	v23Grouped    = 0x20
+	v23Format     = v23Compressed | v23Encrypted | v23Grouped
+
+	v24Grouped     = 0x40
+	v24Compressed  = 0x08
+	v24Encrypted   = 0x04
+	v24Unsync      = 0x02
+	v24LengthGiven = 0x01
+	v24Format      = v24Grouped | v24Compressed | v24Encrypted | v24Unsync | v24LengthGiven
+)
+
 // maxLyrics1 is the longest Lyrics3v1 tag: 11 bytes of "LYRICSBEGIN", 5100 of
 // lyrics and 9 of "LYRICSEND".
 const maxLyrics1 = 11 + 5100 + 9
@@ -64,17 +93,17 @@ func findRegionsWith(f io.ReaderAt, size int64, skipPictures bool) (regions []re
 	// The note for the last tag found after a gap, -1 when there is none,
 	// and where that tag starts.
 	gapNote, gapStart := -1, int64(0)
-	for i := 0; i < maxStacked && off+10 <= size; i++ {
-		h, err := at(off, 10)
+	for i := 0; i < maxStacked && off+id3Header <= size; i++ {
+		h, err := at(off, id3Header)
 		if err != nil {
 			return nil, nil, err
 		}
 		if string(h[:3]) != "ID3" || h[3] == 0xFF || h[4] == 0xFF || !syncsafeOK(h[6:10]) {
 			break
 		}
-		n := 10 + syncsafe(h[6:10])
-		if h[3] == 4 && h[5]&0x10 != 0 {
-			n += 10
+		n := id3Header + syncsafe(h[6:10])
+		if h[3] == 4 && h[5]&id3Footer != 0 {
+			n += id3Header
 		}
 		if off+n > size {
 			notes = append(notes, fmt.Sprintf("ID3v2 tag at %d runs past the end of the file", off))
@@ -259,11 +288,11 @@ func findRegionsWith(f io.ReaderAt, size int64, skipPictures bool) (regions []re
 		return take(start)
 	}
 	appended := func() (bool, error) {
-		b, err := last(10)
+		b, err := last(id3Header)
 		if b == nil || string(b[:3]) != "3DI" || !syncsafeOK(b[6:10]) {
 			return false, err
 		}
-		start := end - 20 - syncsafe(b[6:10])
+		start := end - 2*id3Header - syncsafe(b[6:10])
 		if ok, err := starts(start, "ID3"); !ok {
 			return false, err
 		}
@@ -550,12 +579,12 @@ const maxGap = 4096
 // tagHeader reports whether h, ten bytes, is a plausible ID3v2 header, and
 // the tag's whole length.
 func tagHeader(h []byte) (int64, bool) {
-	if len(h) < 10 || string(h[:3]) != "ID3" || h[3] < 2 || h[3] > 4 || h[4] == 0xFF || !syncsafeOK(h[6:10]) {
+	if len(h) < id3Header || string(h[:3]) != "ID3" || h[3] < 2 || h[3] > 4 || h[4] == 0xFF || !syncsafeOK(h[6:10]) {
 		return 0, false
 	}
-	n := 10 + syncsafe(h[6:10])
-	if h[3] == 4 && h[5]&0x10 != 0 {
-		n += 10
+	n := id3Header + syncsafe(h[6:10])
+	if h[3] == 4 && h[5]&id3Footer != 0 {
+		n += id3Header
 	}
 	return n, true
 }
@@ -563,8 +592,8 @@ func tagHeader(h []byte) (int64, bool) {
 // gapToTag is how many bytes past off the next ID3v2 header starts, within
 // maxGap, when off isn't one already; 0 when there is none.
 func gapToTag(at func(int64, int64) ([]byte, error), off, size int64) (int64, error) {
-	n := min(maxGap+10, size-off)
-	if n < 10 {
+	n := min(maxGap+id3Header, size-off)
+	if n < id3Header {
 		return 0, nil
 	}
 	b, err := at(off, n)
@@ -574,11 +603,11 @@ func gapToTag(at func(int64, int64) ([]byte, error), off, size int64) (int64, er
 	if _, ok := tagHeader(b); ok {
 		return 0, nil
 	}
-	for i := 1; i+10 <= len(b); i++ {
+	for i := 1; i+id3Header <= len(b); i++ {
 		// A tag with a footer, or one that runs to the end of the file, is an
 		// appended tag in a short file, found from the end instead.
 		length, ok := tagHeader(b[i:])
-		if ok && b[i+5]&0x10 == 0 && off+int64(i)+length < size {
+		if ok && b[i+5]&id3Footer == 0 && off+int64(i)+length < size {
 			return int64(i), nil
 		}
 	}
@@ -592,14 +621,14 @@ const maxAppended = 64 << 10
 // whose tag ends exactly at end, and not before floor; -1 when there is none.
 func tagEndingAt(at func(int64, int64) ([]byte, error), floor, end int64) (int64, error) {
 	from := max(floor, end-maxAppended)
-	if end-from < 10 {
+	if end-from < id3Header {
 		return -1, nil
 	}
 	b, err := at(from, end-from)
 	if err != nil {
 		return -1, err
 	}
-	for i := len(b) - 10; i >= 0; i-- {
+	for i := len(b) - id3Header; i >= 0; i-- {
 		if length, ok := tagHeader(b[i:]); ok && from+int64(i)+length == end {
 			return from + int64(i), nil
 		}
@@ -621,8 +650,10 @@ func midTags(f io.ReaderAt, size int64, found []region) ([]region, error) {
 		return slices.ContainsFunc(found, func(r region) bool { return off < r.Offset+int64(len(r.Bytes)) && r.Offset < off+n })
 	}
 	const chunk = 1 << 20
+	// peek is a tag header and the frame header after it.
+	const peek = id3Header + frameHeader
 	var out []region
-	buf := make([]byte, chunk+20)
+	buf := make([]byte, chunk+peek)
 	// next is where the scan goes on: past the last tag found.
 	var next int64
 	for base := int64(0); base < size && len(out) < maxMidTags; base += chunk {
@@ -634,13 +665,13 @@ func midTags(f io.ReaderAt, size int64, found []region) ([]region, error) {
 			return nil, err
 		}
 		b := buf[:n]
-		for i := int(max(next-base, 0)); i+20 <= len(b) && i < chunk && len(out) < maxMidTags; i++ {
+		for i := int(max(next-base, 0)); i+peek <= len(b) && i < chunk && len(out) < maxMidTags; i++ {
 			if b[i] != 'I' || b[i+1] != 'D' || b[i+2] != '3' {
 				continue
 			}
 			off := base + int64(i)
 			length, ok := tagHeader(b[i:])
-			if !ok || off+length > size || overlaps(off, length) || !frameIDAt(b[i+10:], b[i+3]) {
+			if !ok || off+length > size || overlaps(off, length) || !frameIDAt(b[i+id3Header:], b[i+3]) {
 				continue
 			}
 			tag := make([]byte, length)
@@ -694,15 +725,15 @@ const pictureHead = 1024
 // byte with its high bit set, a header that isn't a frame where one should
 // be, a picture stored unsynchronized or compressed), the whole tag is read.
 func sparseID3(at func(int64, int64) ([]byte, error), off, n int64) ([]byte, error) {
-	if n < 10 {
+	if n < id3Header {
 		return at(off, n)
 	}
-	head, err := at(off, 10)
+	head, err := at(off, id3Header)
 	if err != nil {
 		return nil, err
 	}
 	major, flags := head[3], head[5]
-	if major < 2 || major > 4 || flags&0x80 != 0 {
+	if major < 2 || major > 4 || flags&id3Unsync != 0 {
 		return at(off, n)
 	}
 	buf := make([]byte, n)
@@ -715,32 +746,34 @@ func sparseID3(at func(int64, int64) ([]byte, error), off, n int64) ([]byte, err
 		copy(buf[from:], b)
 		return err
 	}
-	end := min(n, 10+syncsafe(head[6:10]))
-	idLen, hLen := int64(4), int64(10)
+	end := min(n, id3Header+syncsafe(head[6:10]))
+	idLen, hLen := int64(4), int64(frameHeader)
 	if major == 2 {
 		idLen, hLen = 3, 6
 	}
-	pos := int64(10)
-	if major >= 3 && flags&0x40 != 0 {
+	pos := int64(id3Header)
+	if major >= 3 && flags&id3Extended != 0 {
 		// An extended header's size field that doesn't fit in the tag leaves
 		// the parser nothing to walk; the whole tag is its own answer.
-		if end < 14 {
-			return buf, fill(10, n)
+		const sized = id3Header + extSizeLen
+		if end < sized {
+			return buf, fill(id3Header, n)
 		}
-		if err := fill(10, 14); err != nil {
+		if err := fill(id3Header, sized); err != nil {
 			return nil, err
 		}
-		ext := int64(binary.BigEndian.Uint32(buf[10:14])) + 4
+		// ID3v2.3's size leaves out the size field itself.
+		ext := int64(binary.BigEndian.Uint32(buf[id3Header:sized])) + extSizeLen
 		if major == 4 {
-			ext = syncsafe(buf[10:14])
+			ext = syncsafe(buf[id3Header:sized])
 		}
-		if 10+ext > end {
-			return buf, fill(10, n)
+		if id3Header+ext > end {
+			return buf, fill(id3Header, n)
 		}
-		if err := fill(14, 10+ext); err != nil {
+		if err := fill(sized, id3Header+ext); err != nil {
 			return nil, err
 		}
-		pos = 10 + ext
+		pos = id3Header + ext
 	}
 	for frames := 0; pos+hLen <= end; frames++ {
 		// The parser reads no frame past maxFrames; the rest is read whole
@@ -756,7 +789,7 @@ func sparseID3(at func(int64, int64) ([]byte, error), off, n int64) ([]byte, err
 			break
 		}
 		if !frameIDAt(h, map[byte]byte{2: 2, 3: 3, 4: 4}[major]) {
-			return buf, fill(10, n)
+			return buf, fill(id3Header, n)
 		}
 		var size int64
 		switch major {
@@ -766,7 +799,7 @@ func sparseID3(at func(int64, int64) ([]byte, error), off, n int64) ([]byte, err
 			size = int64(binary.BigEndian.Uint32(h[4:8]))
 		default:
 			if !syncsafeOK(h[4:8]) {
-				return buf, fill(10, n)
+				return buf, fill(id3Header, n)
 			}
 			size = syncsafe(h[4:8])
 		}
@@ -777,7 +810,7 @@ func sparseID3(at func(int64, int64) ([]byte, error), off, n int64) ([]byte, err
 			// A compressed, encrypted, grouped or unsynchronized picture (or one with
 			// a data length indicator) is read whole, since its data doesn't start
 			// with its encoding byte as stored.
-			plain := major == 2 || major == 3 && h[9]&0xE0 == 0 || major == 4 && h[9]&0x4F == 0
+			plain := major == 2 || major == 3 && h[9]&v23Format == 0 || major == 4 && h[9]&v24Format == 0
 			if plain {
 				stop = min(stop, data+pictureHead)
 			}

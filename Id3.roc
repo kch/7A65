@@ -30,14 +30,56 @@ Id3 :: [].{
 
 	# ID3v2
 
+	## The length of the tag header (ID3v2 section 3.1).
+	tag_header : U64
+	tag_header = 10
+
+	## Tag header flag bits (ID3v2 section 3.1). ID3v2.2 uses the second bit
+	## for compression, later versions for an extended header.
+	tag_bits : { unsync : U8, v22_compressed : U8, extended_header : U8, experimental : U8, footer : U8 }
+	tag_bits = { unsync: 0x80, v22_compressed: 0x40, extended_header: 0x40, experimental: 0x20, footer: 0x10 }
+
+	## Frame status and format flag bits (the frame header flags of section
+	## 3.3 in ID3v2.3, 4.1 in ID3v2.4), which the two versions place differently.
+	FrameBits : {
+		discard_on_tag_change : U8, discard_on_file_change : U8, read_only : U8,
+		grouped : U8, compressed : U8, encrypted : U8, unsync : U8, length_given : U8,
+	}
+
+	v23_bits : FrameBits
+	v23_bits = { discard_on_tag_change: 0x80, discard_on_file_change: 0x40, read_only: 0x20, compressed: 0x80, encrypted: 0x40, grouped: 0x20, unsync: 0, length_given: 0 }
+
+	v24_bits : FrameBits
+	v24_bits = { discard_on_tag_change: 0x40, discard_on_file_change: 0x20, read_only: 0x10, grouped: 0x40, compressed: 0x08, encrypted: 0x04, unsync: 0x02, length_given: 0x01 }
+
+	## The lengths of the fields a format flag adds before a frame's data: the
+	## decompressed size or data length indicator, the encryption method and
+	## the group identifier.
+	decompressed_len : U64
+	decompressed_len = 4
+
+	method_len : U64
+	method_len = 1
+
+	group_len : U64
+	group_len = 1
+
+	## The length of a frame header: ID, size and, from ID3v2.3 on, two flag bytes.
+	frame_header : U8 -> U64
+	frame_header = |major| if (major == 2) 6 else 10
+
+	## The length of a frame ID.
+	frame_id_len : U8 -> U64
+	frame_id_len = |major| if (major == 2) 3 else 4
+
 	read_v2 : List(U8) -> Model.Tag
 	read_v2 = |raw| {
 		major = Bytes.byte(raw, 3)
 		revision = Bytes.byte(raw, 4)
 		f = Bytes.byte(raw, 5)
 		declared = Id3.syncsafe(raw, 6)
-		available = Bytes.sat_sub(raw.len(), 10)
-		stored = raw.sublist({ start: 10, len: U64.min(declared, available) })
+		available = Bytes.sat_sub(raw.len(), Id3.tag_header)
+		stored = raw.sublist({ start: Id3.tag_header, len: U64.min(declared, available) })
 		size_warning = Model.texts_if([(declared > available, "tag says ${declared.to_str()} bytes, region holds ${available.to_str()}")])
 		flags = Id3.v2_tag_flags(major, f)
 		unread = |why| {
@@ -49,11 +91,12 @@ Id3 :: [].{
 			clean: Model.empty_clean,
 		}
 		if major < 2 or major > 4 return unread("unsupported ID3v2 version, frames not read")
-		if major == 2 and Id3.flag_set(f, 0x40) return unread("compressed ID3v2.2 tag, frames not read")
+		if major == 2 and Id3.flag_set(f, Id3.tag_bits.v22_compressed) return unread("compressed ID3v2.2 tag, frames not read")
 		# ID3v2.2 and 2.3 unsynchronize the whole tag; ID3v2.4 does it per frame.
-		tag_unsync = Id3.flag_set(f, 0x80)
+		tag_unsync = Id3.flag_set(f, Id3.tag_bits.unsync)
 		body = if (tag_unsync and major < 4) Id3.resync(stored) else stored
-		start = match (major, Id3.flag_set(f, 0x40)) {
+		# ID3v2.3's extended header size leaves out the size field itself.
+		start = match (major, Id3.flag_set(f, Id3.tag_bits.extended_header)) {
 			(3, True) => 4 + Bytes.be32(body, 0)
 			(4, True) => Id3.syncsafe(body, 0)
 			_ => 0
@@ -77,7 +120,7 @@ Id3 :: [].{
 		# and past the bytes resync dropped, is where it starts in the region.
 		data_starts = sized.map(|fr| fr.offset)
 		places = if (tag_unsync and major < 4) Id3.stored_positions(stored, data_starts) else data_starts
-		frames = List.map2(sized, places, |fr, place| { ..fr, offset: 10 + place })
+		frames = List.map2(sized, places, |fr, place| { ..fr, offset: Id3.tag_header + place })
 		ext_warning = Model.texts_if([(start > body.len(), "extended header runs past the tag; frames not read")])
 		{
 			kind: Id3v2({ major, revision }),
@@ -92,16 +135,16 @@ Id3 :: [].{
 	v2_tag_flags : U8, U8 -> List(Str)
 	v2_tag_flags = |major, f|
 		Model.texts_if([
-			(Id3.flag_set(f, 0x80), "unsynchronized"),
-			(major == 2 and Id3.flag_set(f, 0x40), "compressed"),
-			(major >= 3 and Id3.flag_set(f, 0x40), "extended-header"),
-			(major >= 3 and Id3.flag_set(f, 0x20), "experimental"),
-			(major == 4 and Id3.flag_set(f, 0x10), "footer"),
+			(Id3.flag_set(f, Id3.tag_bits.unsync), "unsynchronized"),
+			(major == 2 and Id3.flag_set(f, Id3.tag_bits.v22_compressed), "compressed"),
+			(major >= 3 and Id3.flag_set(f, Id3.tag_bits.extended_header), "extended-header"),
+			(major >= 3 and Id3.flag_set(f, Id3.tag_bits.experimental), "experimental"),
+			(major == 4 and Id3.flag_set(f, Id3.tag_bits.footer), "footer"),
 		])
 
 	read_frames : List(U8), U64, U8, Bool -> { frames : List(Model.Frame), warnings : List(Str) }
 	read_frames = |body, start, major, tag_unsync| {
-		header = if (major == 2) 6 else 10
+		header = Id3.frame_header(major)
 		var $pos = start
 		var $frames = []
 		while $pos + header <= body.len() {
@@ -122,8 +165,8 @@ Id3 :: [].{
 	frame_at : List(U8), U64, U8, Bool -> [Read(Model.Frame, U64), End(List(Str))]
 	frame_at = |body, pos, major, tag_unsync| {
 		n = body.len()
-		header = if (major == 2) 6 else 10
-		id_bytes = body.sublist({ start: pos, len: if (major == 2) 3 else 4 })
+		header = Id3.frame_header(major)
+		id_bytes = body.sublist({ start: pos, len: Id3.frame_id_len(major) })
 		if Bytes.byte(body, pos) == 0 return End([])
 		# MPEG frame sync: the audio starts here, inside the tag's declared size.
 		if Bytes.byte(body, pos) == 0xFF and Bytes.byte(body, pos + 1) >= 0xE0 return End(["audio starts at byte ${pos.to_str()}, inside the tag's declared size"])
@@ -156,9 +199,8 @@ Id3 :: [].{
 	## whose ID is junk but whose size fits like that can be stepped over.
 	lands_on_frame : List(U8), U64, U8 -> Bool
 	lands_on_frame = |body, pos, major| {
-		header = if (major == 2) 6 else 10
-		id_len = if (major == 2) 3 else 4
-		next = pos + header + Id3.frame_size(body, pos, major)
+		id_len = Id3.frame_id_len(major)
+		next = pos + Id3.frame_header(major) + Id3.frame_size(body, pos, major)
 		if next == body.len() return True
 		if next + id_len > body.len() return False
 		Bytes.byte(body, next) == 0 or Id3.valid_id(body.sublist({ start: next, len: id_len }))
@@ -180,18 +222,18 @@ Id3 :: [].{
 		match (safe == plain, top_bit) {
 			(True, _) => safe
 			(_, True) => plain
-			_ if Id3.frame_or_end_at(body, pos + 10 + safe) => safe
-			_ if Id3.frame_or_end_at(body, pos + 10 + plain) => plain
+			_ if Id3.frame_or_end_at(body, pos + Id3.frame_header(4) + safe) => safe
+			_ if Id3.frame_or_end_at(body, pos + Id3.frame_header(4) + plain) => plain
 			_ => safe
 		}
 	}
 
 	frame_or_end_at : List(U8), U64 -> Bool
-	frame_or_end_at = |body, p| match body.sublist({ start: p, len: 4 }) {
+	frame_or_end_at = |body, p| match body.sublist({ start: p, len: Id3.frame_id_len(4) }) {
 		# Empty only at or past the end.
 		[] => p == body.len()
 		[0, ..] => True
-		id if id.len() == 4 => Id3.valid_id(id)
+		id if id.len() == Id3.frame_id_len(4) => Id3.valid_id(id)
 		_ => False
 	}
 
@@ -214,20 +256,26 @@ Id3 :: [].{
 	tag_unsync_of : Bool -> Model.Unsync
 	tag_unsync_of = |tag_unsync| if (tag_unsync) TagUnsynchronized else NotUnsynchronized
 
+	## The status flags of a frame's first flag byte, each paired with its name.
+	status_flags : U8, FrameBits -> List((Bool, Str))
+	status_flags = |f1, bits| [
+		(Id3.flag_set(f1, bits.discard_on_tag_change), "discard-on-tag-change"),
+		(Id3.flag_set(f1, bits.discard_on_file_change), "discard-on-file-change"),
+		(Id3.flag_set(f1, bits.read_only), "read-only"),
+	]
+
 	read_v23_frame : Str, U64, U64, U8, U8, List(U8), Bool -> Model.Frame
 	read_v23_frame = |id, offset, size, f1, f2, data, tag_unsync| {
-		compressed = Id3.flag_set(f2, 0x80)
-		encrypted = Id3.flag_set(f2, 0x40)
-		grouped = Id3.flag_set(f2, 0x20)
-		flags = Model.texts_if([
-			(Id3.flag_set(f1, 0x80), "discard-on-tag-change"),
-			(Id3.flag_set(f1, 0x40), "discard-on-file-change"),
-			(Id3.flag_set(f1, 0x20), "read-only"),
+		bits = Id3.v23_bits
+		compressed = Id3.flag_set(f2, bits.compressed)
+		encrypted = Id3.flag_set(f2, bits.encrypted)
+		grouped = Id3.flag_set(f2, bits.grouped)
+		flags = Model.texts_if(Id3.status_flags(f1, bits).concat([
 			(compressed, "compressed"),
 			(encrypted, "encrypted"),
 			(grouped, "grouped"),
-		])
-		skip = (if (compressed) 4 else 0) + (if (encrypted) 1 else 0) + (if (grouped) 1 else 0)
+		]))
+		skip = (if (compressed) Id3.decompressed_len else 0) + (if (encrypted) Id3.method_len else 0) + (if (grouped) Id3.group_len else 0)
 		stored = data.drop_first(skip)
 		got = match (encrypted, compressed, Id3.oversized(3, id, stored, Id3.tag_unsync_of(tag_unsync))) {
 			(True, _, _) => { body: Encrypted, encoding: Missing, warnings: [] }
@@ -240,22 +288,20 @@ Id3 :: [].{
 
 	read_v24_frame : Str, U64, U64, U8, U8, List(U8), Bool -> Model.Frame
 	read_v24_frame = |id, offset, size, f1, f2, data, tag_unsync| {
-		grouped = Id3.flag_set(f2, 0x40)
-		compressed = Id3.flag_set(f2, 0x08)
-		encrypted = Id3.flag_set(f2, 0x04)
-		unsync = Id3.flag_set(f2, 0x02)
-		length_given = Id3.flag_set(f2, 0x01)
-		flags = Model.texts_if([
-			(Id3.flag_set(f1, 0x40), "discard-on-tag-change"),
-			(Id3.flag_set(f1, 0x20), "discard-on-file-change"),
-			(Id3.flag_set(f1, 0x10), "read-only"),
+		bits = Id3.v24_bits
+		grouped = Id3.flag_set(f2, bits.grouped)
+		compressed = Id3.flag_set(f2, bits.compressed)
+		encrypted = Id3.flag_set(f2, bits.encrypted)
+		unsync = Id3.flag_set(f2, bits.unsync)
+		length_given = Id3.flag_set(f2, bits.length_given)
+		flags = Model.texts_if(Id3.status_flags(f1, bits).concat([
 			(grouped, "grouped"),
 			(compressed, "compressed"),
 			(encrypted, "encrypted"),
 			(unsync, "unsynchronized"),
 			(length_given, "data-length"),
-		])
-		skip = (if (grouped) 1 else 0) + (if (encrypted) 1 else 0) + (if (length_given) 4 else 0)
+		]))
+		skip = (if (grouped) Id3.group_len else 0) + (if (encrypted) Id3.method_len else 0) + (if (length_given) Id3.decompressed_len else 0)
 		stored = data.drop_first(skip)
 		stored_unsync = match (unsync, tag_unsync) {
 			(True, _) => FrameUnsynchronized
@@ -275,7 +321,7 @@ Id3 :: [].{
 		raw_anyway = flagged and !Id3.looks_unsynchronized(stored)
 		payload = if (flagged and !raw_anyway) Id3.resync(stored) else stored
 		# The data length indicator, when given, is the size once decompressed.
-		declared = if (length_given) Known(Id3.syncsafe(data, skip - 4)) else Missing
+		declared = if (length_given) Known(Id3.syncsafe(data, skip - Id3.decompressed_len)) else Missing
 		got = match (encrypted, compressed) {
 			(True, _) => { body: Encrypted, encoding: Missing, warnings: [] }
 			(_, True) => { body: Compressed({ decompressed: declared, data: payload }), encoding: Missing, warnings: [] }
@@ -489,16 +535,18 @@ Id3 :: [].{
 	## The IDs of the frames that follow one another in `b`, after any zero
 	## bytes it starts with, up to the first header that isn't a frame. A
 	## frame cut off by the end of `b` still counts, and ends the walk.
+	## `major` is 3 or 4: an ID3v2.2 frame's size is three bytes.
 	frame_ids : List(U8), U8 -> List(Str)
 	frame_ids = |b, major| {
 		var $pos = b.find_first_index(|x| x != 0) ?? b.len()
 		var $ids = []
-		while $pos + 10 <= b.len() and $ids.len() < Id3.max_frames {
-			id = b.sublist({ start: $pos, len: 4 })
+		header = Id3.frame_header(major)
+		while $pos + header <= b.len() and $ids.len() < Id3.max_frames {
+			id = b.sublist({ start: $pos, len: Id3.frame_id_len(major) })
 			size = if (major == 4) Id3.syncsafe(b, $pos + 4) else Bytes.be32(b, $pos + 4)
 			if !Id3.valid_id(id) or size == 0 break
 			$ids = $ids.append(Bytes.latin1(id))
-			$pos = $pos + 10 + size
+			$pos = $pos + header + size
 		}
 		$ids
 	}
