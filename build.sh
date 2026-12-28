@@ -34,6 +34,8 @@ roc test JsonOut.roc
 roc test Names.roc
 # The claims in the Roc notes that running code can check.
 .agents/checks/check-notes.sh
+# The commit-msg hook takes and refuses the subjects it should.
+.githooks/test-commit-msg.sh
 # The glue spec isn't in the release tarball; it comes from Roc's source at
 # the same tag (AGENTS.md, "Setting up Roc").
 roc glue "${ROC_SRC:-$HOME/src/roc}/src/glue/src/CGlue.roc" glue platform/main.roc

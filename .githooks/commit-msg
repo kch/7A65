@@ -2,13 +2,16 @@
 # Checks a commit message against the rules in AGENTS.md, "Commits": the
 # subject is "area[, area]: summary", lowercase, with no period at the
 # end, and no body line is over 72 columns but the Co-Authored-By trailer
-# and lines that are only a URL. fixup!, squash! and amend! subjects pass.
+# and lines that are only a URL. fixup!, squash! and amend! subjects pass,
+# and so do the ones git writes for a merge or a revert.
 
 msg=$(sed -e '/^# -* >8 -*$/,$d' -e '/^#/d' "$1")
 subject=$(printf '%s\n' "$msg" | sed -n 1p)
 
 case $subject in
 fixup!* | squash!* | amend!*) exit 0 ;;
+"Merge branch "* | "Merge branches "* | "Merge remote-tracking branch "* | "Merge tag "* | "Merge commit "*) exit 0 ;;
+"Revert \""*\") exit 0 ;;
 esac
 
 fail() {
