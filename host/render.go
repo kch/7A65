@@ -280,13 +280,6 @@ func renderBrief(w io.Writer, r FileResult, color bool, mode coverMode, terminal
 			}
 			add(fmt.Sprintf("%s%-13s%s %s%s%s %s(%s)%s", p.dim, label, p.reset, p.red, clean(r.Raw), p.reset, p.dim, invalidNote(r.Field), p.reset), 14)
 		}
-		if len(c.Fixed) > 0 {
-			var names []string
-			for _, f := range c.Fixed {
-				names = append(names, f.Field+": "+f.How)
-			}
-			add(fmt.Sprintf("%s%-13s %s%s", p.dim, "Repaired", strings.Join(names, ", "), p.reset), 14)
-		}
 		if c.Year != nil {
 			field("Year", strconv.FormatUint(*c.Year, 10), "")
 		}
@@ -318,6 +311,13 @@ func renderBrief(w io.Writer, r FileResult, color bool, mode coverMode, terminal
 		}
 		if c.Lyrics {
 			field("Lyrics", "yes", "")
+		}
+		if len(c.Fixed) > 0 {
+			var names []string
+			for _, f := range c.Fixed {
+				names = append(names, f.Field+": "+f.How)
+			}
+			add(fmt.Sprintf("%s%-13s %s%s", p.dim, "Repaired", strings.Join(names, ", "), p.reset), 14)
 		}
 		var names []string
 		for _, t := range r.Tags {

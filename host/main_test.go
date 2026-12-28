@@ -699,3 +699,18 @@ func TestColorChoice(t *testing.T) {
 		}
 	}
 }
+
+// The brief view lists repaired fields after every other field.
+func TestRepairedLast(t *testing.T) {
+	// "BrÃ¼xsel": UTF-8 encoded twice, in a UTF-8 (encoding 3) text frame.
+	double := append([]byte{3}, "Br\xc3\x83\xc2\xbcxsel"...)
+	path := writeFile(t, "r.mp3", v24Appended(frame24("TIT2", text("Jardin")), frame24("TPE1", double), frame24("TCON", text("House"))), []byte{0xFF, 0xFB, 0x90, 0})
+	var out, errs bytes.Buffer
+	if code := runWith([]string{"--text", "--brief", path}, nil, &out, &errs, false); code != 0 {
+		t.Fatalf("exit %d: %s", code, errs.String())
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) < 2 || !strings.HasPrefix(lines[len(lines)-2], "Repaired") {
+		t.Errorf("Repaired not the last field:\n%s", out.String())
+	}
+}
