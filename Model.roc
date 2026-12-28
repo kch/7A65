@@ -315,7 +315,7 @@ Model :: [].{
 			s = raw.trim().to_utf8()
 			match s {
 				[.. as digits, last] if !digits.is_empty() and digits.all(MusicalKey.is_digit) => {
-					n = digits.fold(0, |acc, x| acc * 10 + (x - '0').to_u64())
+					n = Model.decimal(digits) ? |_| NotAKey
 					if n < 1 or n > 12 return Err(NotAKey)
 					match last {
 						'm' | 'M' => Ok(MusicalKey.from_open(n, True))
@@ -542,6 +542,14 @@ Model :: [].{
 		Known(v) => Known(v)
 		Fixed({ value: v, .. }) => Known(v)
 		_ => Missing
+	}
+
+	## A run of ASCII digits as a number; Err when it holds anything else, is
+	## empty, or is too large for a U64.
+	decimal : List(U8) -> Try(U64, [NotDecimal])
+	decimal = |b| {
+		if b.is_empty() or !b.all(|x| x >= '0' and x <= '9') return Err(NotDecimal)
+		U64.from_str(Str.from_utf8_lossy(b)).map_err(|_| NotDecimal)
 	}
 
 	## A track or disc position from text: "3", "3/12" or "/12". Each half
@@ -808,3 +816,9 @@ expect Model.tempo_from(Known("128 BPM")) == Fixed({ value: 12800, raw: "128 BPM
 expect Model.tempo_from(Known("2")) == Invalid("2")
 expect Model.tempo_text(12750) == "127.5" and Model.tempo_text(12805) == "128.05"
 expect Model.energy_from(Known("6")) == Known(6) and Model.energy_from(Known("11")) == Invalid("11")
+
+# A run of digits too large for a U64 is no number, and a key of them is
+# invalid rather than a crash.
+expect Model.decimal("0042".to_utf8()) == Ok(42) and Model.decimal("18446744073709551615".to_utf8()) == Ok(U64.highest)
+expect Model.decimal("18446744073709551616".to_utf8()) == Err(NotDecimal) and Model.decimal([]) == Err(NotDecimal) and Model.decimal("+1".to_utf8()) == Err(NotDecimal)
+expect Model.key_from(Known("9999999999999999999999999m")) == Invalid("9999999999999999999999999m")
