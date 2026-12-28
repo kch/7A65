@@ -133,7 +133,7 @@ Ape :: [].{
 			if item.key == "genre" {
 				for v in item.values {
 					name = v.trim()
-					if name != "" and !$genres.contains(name) {
+					if name != "" and $genres.len() < Model.max_values and !$genres.contains(name) {
 						$genres = $genres.append(name)
 					} else {}
 				}

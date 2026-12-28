@@ -287,12 +287,14 @@ Flac :: [].{
 	}
 
 	## The distinct non-empty values of one key, in file order.
+	## At most Model.max_values are kept, so checking for repeats stays cheap.
 	values = |comments, key| {
 		var $out = []
 		for c in comments {
+			if $out.len() >= Model.max_values return $out
 			if c.key == key and c.value != "" and !$out.contains(c.value) {
 				$out = $out.append(c.value)
-			} else {}
+			}
 		}
 		$out
 	}

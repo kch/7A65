@@ -110,6 +110,10 @@ Model :: [].{
 		lyrics : Bool,
 	}
 
+	## The most distinct values kept for one field, such as genres.
+	max_values : U64
+	max_values = 64
+
 	## A number from text, ignoring surrounding spaces.
 	number : Str -> Opt(U64)
 	number = |s| match U64.from_str(s.trim()) {

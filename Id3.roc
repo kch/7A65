@@ -45,7 +45,28 @@ Id3 :: [].{
 
 	## The typed tag for one tag region.
 	read : List(U8) -> Model.Tag
-	read = |bytes| match bytes {
+	read = |bytes| {
+		# An APE tag without a header starts with its first item; its footer ends the region.
+		n = bytes.len()
+		if n >= 32 and bytes.sublist({ start: n - 32, len: 8 }) == "APETAGEX".to_utf8() and bytes.sublist({ start: 0, len: 8 }) != "APETAGEX".to_utf8() return Ape.read(bytes)
+		Id3.read_magic(bytes)
+	}
+
+	## A POPM play counter: a big-endian number of any length, held at the
+	## largest U64 when it has more than 8 bytes of value.
+	counter : List(U8) -> U64
+	counter = |bytes| {
+		var $n = 0
+		for b in bytes {
+			if $n > U64.highest // 256 return U64.highest
+			$n = $n * 256 + b.to_u64()
+		}
+		$n
+	}
+
+	## The typed tag for a region, picked by the magic it starts with.
+	read_magic : List(U8) -> Model.Tag
+	read_magic = |bytes| match bytes {
 		[0x49, 0x44, 0x33, ..] => Id3.read_v2(bytes)
 		[0x54, 0x41, 0x47, 0x2B, ..] => Id3.read_enhanced(bytes)
 		[0x54, 0x41, 0x47, ..] => Id3.read_v1(bytes)
@@ -111,11 +132,12 @@ Id3 :: [].{
 					0
 			walked = Id3.read_frames(body, start, major, tag_unsync)
 			frames = walked.frames
+			ext_warning = if (start > body.len()) ["extended header runs past the tag; frames not read"] else []
 			{
 				kind: Id3v2({ major, revision }),
 				size: raw.len(),
 				flags,
-				warnings: $warnings.concat(walked.warnings),
+				warnings: $warnings.concat(ext_warning).concat(walked.warnings),
 				frames,
 				clean: Id3.clean_v2(frames),
 			}
@@ -153,7 +175,10 @@ Id3 :: [].{
 		var $warnings = []
 		var $done = False
 		while !$done and $pos + header <= n {
-			if Bytes.byte(body, $pos) == 0 {
+			if $frames.len() >= Id3.max_frames {
+				$warnings = $warnings.append("over ${Id3.max_frames.to_str()} frames; the rest of the tag not read")
+				$done = True
+			} else if Bytes.byte(body, $pos) == 0 {
 				$done = True
 			} else if Bytes.byte(body, $pos) == 0xFF and Bytes.byte(body, $pos + 1) >= 0xE0 {
 				# MPEG frame sync: the audio starts here, inside the tag's declared size.
@@ -211,6 +236,11 @@ Id3 :: [].{
 			Bytes.byte(body, next) == 0 or Id3.valid_id(body.sublist({ start: next, len: id_len }))
 		}
 	}
+
+	## The most frames read from one tag, so a tag of millions of tiny frames
+	## can't blow up the output.
+	max_frames : U64
+	max_frames = 4096
 
 	## Frame sizes in ID3v2.4 are syncsafe, but some writers stored plain
 	## 32-bit sizes. Take the plain size when a size byte has its top bit set,
@@ -315,7 +345,11 @@ Id3 :: [].{
 			} else {}
 			skip = (if (grouped) 1 else 0) + (if (encrypted) 1 else 0) + (if (length_given) 4 else 0)
 			stored = data.drop_first(skip)
-			payload = if (unsync or tag_unsync) Id3.resync(stored) else stored
+			# Unsynchronized data never holds 0xFF followed by 0xE0 or more; data that
+			# does was written raw whatever the flag says, and is read as stored.
+			flagged = unsync or tag_unsync
+			raw_anyway = flagged and major == 4 and !Id3.looks_unsynchronized(stored)
+			payload = if (flagged and !raw_anyway) Id3.resync(stored) else stored
 			body =
 				if (encrypted)
 					Encrypted
@@ -323,8 +357,20 @@ Id3 :: [].{
 					Compressed
 				else
 					Id3.read_body(major, id, payload)
-			{ id, size, flags: $flags, warnings: [], body }
+			warnings = if (raw_anyway) ["unsynchronization flag set, but the data was written raw; read as stored"] else []
+			{ id, size, flags: $flags, warnings, body }
 		}
+	}
+
+	## True when `b` has no 0xFF followed by 0xE0 or more, as unsynchronized data must.
+	looks_unsynchronized : List(U8) -> Bool
+	looks_unsynchronized = |b| {
+		var $prev = 0
+		for x in b {
+			if $prev == 0xFF and x >= 0xE0 return False
+			$prev = x
+		}
+		True
 	}
 
 	## The body of one frame, by what the frame ID says it holds.
@@ -360,8 +406,8 @@ Id3 :: [].{
 			Url(Bytes.latin1(Id3.take_term(d, 0, 0).value))
 		} else if id == "POPM" {
 			email = Id3.take_term(d, 0, 0)
-			counter = d.drop_first(email.next + 1)
-			Popularimeter({ email: Bytes.latin1(email.value), rating: Bytes.byte(d, email.next), count: counter.fold(0, |acc, b| acc * 256 + b.to_u64()) })
+			plays = d.drop_first(email.next + 1)
+			Popularimeter({ email: Bytes.latin1(email.value), rating: Bytes.byte(d, email.next), count: Id3.counter(plays) })
 		} else if id == "UFID" or id == "PRIV" {
 			owner = Id3.take_term(d, 0, 0)
 			rest = d.drop_first(owner.next)
@@ -388,12 +434,12 @@ Id3 :: [].{
 		comment = Id3.v1_text(b, 97, if (v11) 28 else 30)
 		track = Bytes.byte(b, 126).to_u64()
 		genre_number = Bytes.byte(b, 127).to_u64()
-		genre = if (genre_number == 255) "" else Names.genre(genre_number) ?? "Unknown (${genre_number.to_str()})"
+		genre = if (genre_number == 255) "" else Names.genre(genre_number) ?? ""
 		field = |id, value| { id, size: 0, flags: [], warnings: [], body: Field(value) }
 		frames =
 			[field("title", title), field("artist", artist), field("album", album), field("year", year), field("comment", comment)]
 				.concat(if (v11) [field("track", track.to_str())] else [])
-				.append(field("genre", if (genre_number == 255) "" else "${genre_number.to_str()} ${genre}"))
+				.append(field("genre", if (genre_number == 255) "" else "${genre_number.to_str()} ${if (genre == "") "Unknown" else genre}"))
 		var $warnings = []
 		if b.len() < 128 {
 			$warnings = $warnings.append("ID3v1 tag is ${b.len().to_str()} bytes, not 128")
@@ -409,7 +455,7 @@ Id3 :: [].{
 				title: Model.text(title),
 				artist: Model.text(artist),
 				album: Model.text(album),
-				date: Model.text(year),
+				date: if (Id3.digits(year, 4)) Known(year) else Missing,
 				comment: Model.text(comment),
 				track: { number: if (v11) Known(track) else Missing, total: Missing },
 				genres: if (genre == "") [] else [genre],
@@ -492,8 +538,8 @@ Id3 :: [].{
 				Missing => Missing
 			},
 			rating: match rating {
-				Known(r) => Known(Popm(r))
-				Missing => Missing
+				Known(r) if r > 0 => Known(Popm(r))
+				_ => Missing
 			},
 			composer: text(["TCOM", "TCM"]),
 			grouping: text(["TIT1", "TT1"]),
@@ -537,15 +583,22 @@ Id3 :: [].{
 		Missing => match Id3.first_text(frames, ["TYER", "TYE"]) {
 			Missing => Missing
 			Known(year) => match Id3.first_text(frames, ["TDAT", "TDA"]) {
-				Known(ddmm) if ddmm.count_utf8_bytes() == 4 and year.count_utf8_bytes() == 4 => {
-					digits = ddmm.to_utf8()
-					day = Str.from_utf8_lossy(digits.take_first(2))
-					month = Str.from_utf8_lossy(digits.drop_first(2))
+				Known(ddmm) if Id3.digits(ddmm, 4) and Id3.digits(year, 4) => {
+					dm = ddmm.to_utf8()
+					day = Str.from_utf8_lossy(dm.take_first(2))
+					month = Str.from_utf8_lossy(dm.drop_first(2))
 					Known("${year}-${month}-${day}")
 				}
 				_ => Known(year)
 			}
 		}
+	}
+
+	## True when `s` is exactly `n` ASCII digits.
+	digits : Str, U64 -> Bool
+	digits = |s, n| {
+		b = s.to_utf8()
+		b.len() == n and b.all(|x| x >= 0x30 and x <= 0x39)
 	}
 
 	## Genre names from TCON. "(13)" and "13" are ID3v1 genre numbers, "(RX)"
@@ -569,9 +622,10 @@ Id3 :: [].{
 		var $out = []
 		for v in $values {
 			for name in Id3.genre_names(v.trim()) {
+				if $out.len() >= Model.max_values return $out
 				if name != "" and !$out.contains(name) {
 					$out = $out.append(name)
-				} else {}
+				}
 			}
 		}
 		$out
@@ -658,12 +712,18 @@ Id3 :: [].{
 	## The values of a text frame: one per terminator-separated string, with
 	## an empty trailing value from a final terminator dropped.
 	text_values : List(U8), U8 -> List(Str)
+	## In UTF-16 with a byte order mark, values after the first may leave the
+	## mark out; they take the first value's byte order.
 	text_values = |d, enc| {
 		var $out = []
 		var $pos = 0
+		var $enc = enc
 		while $pos < d.len() {
-			t = Id3.take_term(d, $pos, enc)
-			$out = $out.append(Id3.decode(t.value, enc))
+			t = Id3.take_term(d, $pos, $enc)
+			$out = $out.append(Id3.decode(t.value, $enc))
+			if enc == 1 and $pos == 0 and t.value.starts_with([0xFE, 0xFF]) {
+				$enc = 2
+			}
 			$pos = t.next
 		}
 		$out
@@ -704,7 +764,9 @@ Id3 :: [].{
 	## byte order mark, 2 UTF-16BE, 3 UTF-8. UTF-16 without a mark reads as
 	## little-endian, as most writers that leave it out mean.
 	decode : List(U8), U8 -> Str
-	decode = |b, enc| {
+	decode = |bytes, enc| {
+		# UTF-16 comes in pairs: a lone trailing byte is a writer's stray terminator.
+		b = if ((enc == 1 or enc == 2) and bytes.len() % 2 == 1) bytes.drop_last(1) else bytes
 		if (enc == 0)
 			Bytes.latin1(b)
 		else if (enc == 1)
@@ -1037,4 +1099,50 @@ expect {
 	tag = [0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames)
 	t = Id3.read(tag)
 	t.clean.title == Known("Short") and t.warnings == ["audio starts at byte 16, inside the tag's declared size"]
+}
+
+# A play counter longer than 8 bytes is held at the largest U64, not overflowed.
+expect Id3.counter(List.repeat(0xFF, 9)) == U64.highest
+expect Id3.counter([1, 0]) == 256
+
+# An APE tag with a footer and no header still reads as APE.
+expect {
+	item = |key, value| [value.count_utf8_bytes().to_u8_wrap(), 0, 0, 0, 0, 0, 0, 0].concat(key.to_utf8()).concat([0]).concat(value.to_utf8())
+	items = item("Title", "Footer Only")
+	size = items.len() + 32
+	footer = "APETAGEX".to_utf8().concat([0xD0, 0x07, 0, 0, size.to_u8_wrap(), 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]).concat(List.repeat(0, 8))
+	t = Id3.read(items.concat(footer))
+	t.kind == Ape({ version: 2 }) and t.clean.title == Known("Footer Only")
+}
+
+# Values after the first take its byte order when they have no mark.
+expect Id3.text_values([0xFE, 0xFF, 0, 0x41, 0, 0, 0, 0x42], 1) == ["A", "B"]
+
+# A lone trailing byte in UTF-16 is dropped, not read as a broken character.
+expect Id3.decode([0xFF, 0xFE, 0x41, 0, 0x42, 0, 0], 1) == "AB"
+
+# Data with 0xFF then 0xE0 or more was never unsynchronized.
+expect Id3.looks_unsynchronized([0xFF, 0x00, 0xE0]) and !Id3.looks_unsynchronized([0xFF, 0xD8, 0xFF, 0xE0])
+
+# POPM 0 means unrated.
+expect {
+	frame = |id, body| id.to_utf8().concat([0, 0, 0, body.len().to_u8_wrap(), 0, 0]).concat(body)
+	frames = frame("POPM", "a@b".to_utf8().concat([0, 0]))
+	t = Id3.read([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames))
+	t.clean.rating == Missing
+}
+
+# TDAT that isn't four digits leaves the date at the year.
+expect {
+	frame = |id, body| id.to_utf8().concat([0, 0, 0, body.len().to_u8_wrap(), 0, 0]).concat(body)
+	frames = frame("TYER", [0].concat("2001".to_utf8())).concat(frame("TDAT", [0].concat("ab12".to_utf8())))
+	t = Id3.read([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames))
+	t.clean.date == Known("2001")
+}
+
+# An extended header that claims more than the tag holds is named.
+expect {
+	body = [0, 0, 0, 0x7F, 0, 0]
+	t = Id3.read([0x49, 0x44, 0x33, 3, 0, 0x40, 0, 0, 0, body.len().to_u8_wrap()].concat(body))
+	t.warnings.contains("extended header runs past the tag; frames not read")
 }

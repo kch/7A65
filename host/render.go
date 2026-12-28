@@ -1,9 +1,7 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
-	"image"
 	"io"
 	"path/filepath"
 	"regexp"
@@ -309,7 +307,7 @@ func renderBrief(w io.Writer, r FileResult, color, cover, kitty, terminal bool) 
 	for i := range left {
 		left[i] = pad
 	}
-	if img, _, err := image.Decode(bytes.NewReader(r.Cover)); err == nil {
+	if img, err := decodeCover(r.Cover); err == nil {
 		if kitty {
 			if esc, err := kittyCover(img, box); err == nil {
 				left[0] = esc + pad

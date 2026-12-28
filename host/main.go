@@ -14,20 +14,22 @@ import (
 
 const usage = `usage: id3 [--json | --color] [--brief [--cover]] FILE...
 
-Prints every tag in each FILE: stacked ID3v2 tags at the start, an APE
-tag, FLAC metadata or an MP4 file's tags after them, then ID3v1, Enhanced
-TAG, appended ID3v2.4, APE and Lyrics3 tags at the end. For each it shows a
-clean summary (title, artist, track, date, genre...) and the raw frames.
-Files are only read.
+Shows the tags in music files: title, artist, album, track, genre, cover
+and the rest, as you'd see them in iTunes, plus everything else the file
+holds. It only reads the files, never changes them.
 
-Output is colored text when stdout is a terminal, and JSON otherwise:
-one object per file, one per line.
+On a terminal it prints colored text; piped, it prints JSON, one line per
+file.
 
+  --brief   just the main fields, the way iTunes shows them
+  --cover   with --brief, the cover art beside the fields
   --json    JSON even on a terminal
   --color   colored text even when piped
-  --brief   only what iTunes shows, from the main tag, all decoded
-  --cover   with --brief, the cover art at a fixed size left of the text
   -h        this help
+
+Formats read: ID3v1 and v1.1, Enhanced TAG, ID3v2.2, 2.3 and 2.4 (stacked at
+the start, or appended at the end), APEv1 and v2, Lyrics3 v1 and v2, FLAC
+metadata, and MP4 tags (m4a, mp4, m4b, m4p).
 `
 
 func main() {

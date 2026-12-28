@@ -208,3 +208,20 @@ func sample(img image.Image, w, h int) [][3]uint8 {
 	}
 	return out
 }
+
+// maxCoverPixels bounds the cover decoded for display; a larger one is left
+// out rather than decoded into gigabytes.
+const maxCoverPixels = 25_000_000
+
+// decodeCover decodes a cover image after checking its dimensions.
+func decodeCover(data []byte) (image.Image, error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Width*cfg.Height > maxCoverPixels {
+		return nil, fmt.Errorf("cover is %dx%d, too large to show", cfg.Width, cfg.Height)
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	return img, err
+}

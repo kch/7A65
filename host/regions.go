@@ -88,6 +88,10 @@ func findRegions(f io.ReaderAt, size int64) (regions []region, notes []string, e
 				notes = append(notes, fmt.Sprintf("APE tag at %d runs past the end of the file", off))
 				n = size - off
 			}
+			if n > maxMetadata {
+				notes = append(notes, fmt.Sprintf("APE tag at %d is over %d MB, cut there", off, maxMetadata>>20))
+				n = maxMetadata
+			}
 			b, err := at(off, n)
 			if err != nil {
 				return nil, nil, err
@@ -214,6 +218,11 @@ func findRegions(f io.ReaderAt, size int64) (regions []region, notes []string, e
 			end -= apeBlock
 			return true, nil
 		}
+		if n > maxMetadata {
+			notes = append(notes, fmt.Sprintf("APE tag ending at %d is over %d MB, not read", end, maxMetadata>>20))
+			end -= apeBlock
+			return true, nil
+		}
 		if flags&apeHasHeader != 0 {
 			ok, err := starts(start-apeBlock, "APETAGEX")
 			if err != nil {
@@ -310,6 +319,14 @@ func readFile(path string) FileResult { return readFileWith(path, false) }
 // when cover is set.
 func readFileWith(path string, cover bool) FileResult {
 	res := FileResult{Path: path, Tags: []Tag{}}
+	// Stat before opening: opening a FIFO blocks until a writer appears.
+	if st, err := os.Stat(path); err != nil {
+		res.Error = err.Error()
+		return res
+	} else if !st.Mode().IsRegular() {
+		res.Error = "not a regular file"
+		return res
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		res.Error = err.Error()
@@ -321,8 +338,8 @@ func readFileWith(path string, cover bool) FileResult {
 		res.Error = err.Error()
 		return res
 	}
-	if st.IsDir() {
-		res.Error = "is a directory"
+	if !st.Mode().IsRegular() {
+		res.Error = "not a regular file"
 		return res
 	}
 	res.Size = st.Size()
@@ -383,6 +400,10 @@ func flacLength(at func(off, n int64) ([]byte, error), off, size int64) (n int64
 // moov box is small; one past this is no tag container worth reading.
 const maxMoov = 64 << 20
 
+// maxBoxes bounds the top-level MP4 boxes walked, so a file of tiny boxes
+// can't make the walk read millions of headers.
+const maxBoxes = 100000
+
 // findMoov walks an MP4 file's top-level boxes from start by their headers
 // alone, so mdat is never read, and returns the first moov box. tailAt is
 // where the tags found at the end of the file start (size when none): a walk
@@ -391,7 +412,11 @@ const maxMoov = 64 << 20
 func findMoov(at func(int64, int64) ([]byte, error), start, size, tailAt int64) (moov *region, tailOK bool, notes []string, err error) {
 	off := start
 	moovs := 0
-	for off+8 <= size {
+	for boxes := 0; off+8 <= size; boxes++ {
+		if boxes == maxBoxes {
+			notes = append(notes, fmt.Sprintf("over %d top-level MP4 boxes; the rest not read", maxBoxes))
+			break
+		}
 		h, err := at(off, 8)
 		if err != nil {
 			return nil, false, nil, err

@@ -373,7 +373,10 @@ Mp4 :: [].{
 			genres: match genre_text {
 				Known(g) => [g]
 				Missing => match Mp4.first_number(items, "gnre") {
-					Known(n) => [Mp4.genre(n) ?? "Unknown (${n.to_str()})"]
+					Known(n) => match Mp4.genre(n) {
+						Ok(name) => [name]
+						Err(_) => []
+					}
 					Missing => []
 				}
 			},
@@ -624,7 +627,7 @@ expect {
 		and k.track.total == Missing
 		and k.disc.number == Known(2)
 		and k.disc.total == Known(3)
-		and k.genres == ["Unknown (250)"]
+		and k.genres == []
 }
 
 # A broken item size ends the ilst with a warning; items before it are kept.
