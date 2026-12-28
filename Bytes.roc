@@ -88,6 +88,29 @@ Bytes :: [].{
 		Str.from_utf8(bytes).map_err(|_| NotDouble)
 	}
 
+	## Standard base64 (RFC 4648), padded.
+	base64 : List(U8) -> Str
+	base64 = |b| {
+		alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".to_utf8()
+		# Three bytes make four digits; a short last group keeps one digit more
+		# than its bytes and pads the rest with "=".
+		group : U8, U8, U8, U64 -> List(U8)
+		group = |x, y, z, keep| {
+			n = x.to_u64() * 65536 + y.to_u64() * 256 + z.to_u64()
+			[n // 262144, (n // 4096) % 64, (n // 64) % 64, n % 64]
+				.take_first(keep)
+				.map(|d| alphabet.get(d) ?? '=')
+				.concat(List.repeat('=', 4 - keep))
+		}
+		digits = b.chunks_of(3).join_map(|c| match c {
+			[x, y, z] => group(x, y, z, 4)
+			[x, y] => group(x, y, 0, 3)
+			[x] => group(x, 0, 0, 2)
+			_ => []
+		})
+		Str.from_utf8_lossy(digits)
+	}
+
 	## UTF-8 bytes as text, with whether they were valid; invalid bytes read
 	## as replacement characters.
 	utf8 : List(U8) -> { text : Str, ok : Bool }
@@ -121,3 +144,5 @@ expect Bytes.hex([0, 255, 16]) == "00 ff 10"
 expect Bytes.windows1252([0x93, 0x41, 0x94, 0x80]) == "\u(201C)A\u(201D)\u(20AC)"
 expect Bytes.latin1_bytes("caf\u(e9)") == Ok([0x63, 0x61, 0x66, 0xE9])
 expect Bytes.latin1_bytes("\u(201C)").is_err()
+
+expect Bytes.base64("Man".to_utf8()) == "TWFu" and Bytes.base64("Ma".to_utf8()) == "TWE=" and Bytes.base64("M".to_utf8()) == "TQ==" and Bytes.base64([]) == ""

@@ -15,7 +15,7 @@ import (
 	"strings"
 )
 
-const usage = `usage: tags [--json | --text | --color | --check] [--brief [--cover]] [--deep] [-j N] [FILE...]
+const usage = `usage: tags [--json | --text | --color | --check [--notes]] [--brief [--cover]] [--deep] [-j N] [FILE...]
 
 Shows the tags in music files: title, artist, album, track, genre, cover
 and the rest, as you'd see them in iTunes, plus everything else the file
@@ -32,6 +32,8 @@ file. NO_COLOR set to anything turns the color off.
   -j N      read N files at once (default 8)
   --deep    also read the whole file for tags in the middle (joined files)
   --check   print nothing for good files, "FILE: problems" for the rest
+  --notes   with --check, also list notes that aren't problems: tags in odd
+            places, frames stored compressed or encrypted (exit status unchanged)
   -0        file list on stdin is NUL-separated (found by itself too)
   -h        this help
 
@@ -69,7 +71,7 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, terminal 
 	// turns it back on.
 	color := os.Getenv("NO_COLOR") == ""
 	text := terminal
-	brief, cover, nul, deep, check := false, false, false, false, false
+	brief, cover, nul, deep, check, notes := false, false, false, false, false, false
 	jobs := 8
 	var files []string
 	for i := 0; i < len(args); i++ {
@@ -94,6 +96,8 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, terminal 
 			deep = true
 		case "--check":
 			check = true
+		case "--notes":
+			notes = true
 		case "-j", "--jobs":
 			if i+1 >= len(args) {
 				fmt.Fprintf(stderr, "tags: %s needs a number\n\n%s", a, usage)
@@ -147,9 +151,17 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, terminal 
 	if check {
 		for _, r := range readAll(files, jobs, false, deep) {
 			status = worse(status, r.exit)
-			if p := r.problems(); len(p) > 0 {
+			lines := r.problems()
+			if len(lines) > 0 {
 				status = worse(status, exitDataErr)
-				fmt.Fprintf(stdout, "%s: %s\n", r.Path, strings.Join(p, "; "))
+			}
+			if notes {
+				for _, n := range r.notes() {
+					lines = append(lines, "note: "+n)
+				}
+			}
+			if len(lines) > 0 {
+				fmt.Fprintf(stdout, "%s: %s\n", r.Path, strings.Join(lines, "; "))
 			}
 		}
 		return status

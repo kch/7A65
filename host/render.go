@@ -167,7 +167,10 @@ func frameText(f Frame) string {
 	case "object":
 		return fmt.Sprintf("%s %s, %s", f.Mime, quote(f.File), bytesText(num(f.DataSize)))
 	case "compressed":
-		return fmt.Sprintf("compressed, %s, not decoded", bytesText(uint64(f.Size)))
+		if f.DecompressedSize != nil {
+			return fmt.Sprintf("zlib-compressed, %s, %s inflated, not decoded", bytesText(num(f.DataSize)), bytesText(*f.DecompressedSize))
+		}
+		return fmt.Sprintf("zlib-compressed, %s, not decoded", bytesText(num(f.DataSize)))
 	case "encrypted":
 		return fmt.Sprintf("encrypted, %s, not decoded", bytesText(uint64(f.Size)))
 	default:

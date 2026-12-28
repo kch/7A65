@@ -202,7 +202,7 @@ Id3 :: [].{
 		skip = (if (compressed) 4 else 0) + (if (encrypted) 1 else 0) + (if (grouped) 1 else 0)
 		got = match (encrypted, compressed) {
 			(True, _) => { body: Encrypted, fixed: [] }
-			(_, True) => { body: Compressed, fixed: [] }
+			(_, True) => { body: Compressed({ decompressed: Known(Bytes.be32(data, 0)), data: data.drop_first(skip) }), fixed: [] }
 			_ => Id3.read_body(3, id, data.drop_first(skip))
 		}
 		{ id, size, flags, warnings: [], fixed: got.fixed, body: got.body }
@@ -232,9 +232,11 @@ Id3 :: [].{
 		flagged = unsync or tag_unsync
 		raw_anyway = flagged and !Id3.looks_unsynchronized(stored)
 		payload = if (flagged and !raw_anyway) Id3.resync(stored) else stored
+		# The data length indicator, when given, is the size once decompressed.
+		declared = if (length_given) Known(Id3.syncsafe(data, skip - 4)) else Missing
 		got = match (encrypted, compressed) {
 			(True, _) => { body: Encrypted, fixed: [] }
-			(_, True) => { body: Compressed, fixed: [] }
+			(_, True) => { body: Compressed({ decompressed: declared, data: payload }), fixed: [] }
 			_ => Id3.read_body(4, id, payload)
 		}
 		warnings = Model.texts_if([(raw_anyway, "unsynchronization flag set, but the data was written raw; read as stored")])
@@ -1071,4 +1073,17 @@ expect {
 	v1(pad([0x46, 0xEA, 0x74, 0x65])).clean.title == Known("F\u(ea)te")
 		and v1(pad([0x6C, 0xE0])).clean.title == Known("l\u(e0)")
 		and v1(List.repeat('a', 29).append(0xE0)).clean.title == Known(Str.concat(Str.repeat("a", 29), "\u(e0)"))
+}
+
+# A compressed frame keeps its zlib bytes and declared size for the consumer,
+# with no warning: compression is valid ID3, only not decoded here.
+expect {
+	zlib = [0x78, 0x9C, 1, 2, 3]
+	body = [0, 0, 0, 9].concat(zlib)
+	frame = "TIT2".to_utf8().concat([0, 0, 0, body.len().to_u8_wrap(), 0, 0x80]).concat(body)
+	t = Id3.read([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, frame.len().to_u8_wrap()].concat(frame))
+	match t.frames.first() {
+		Ok(f) => f.warnings == [] and f.body == Compressed({ decompressed: Known(9), data: zlib })
+		Err(_) => False
+	}
 }

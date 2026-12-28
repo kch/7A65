@@ -84,7 +84,9 @@ Model :: [].{
 		Owned({ owner : Str, size : U64, preview : Str }),
 		Object({ mime : Str, file : Str, desc : Str, size : U64 }),
 		Field(Str),
-		Compressed,
+		## A frame stored zlib-compressed, kept as stored for whoever wants to
+		## inflate it, with the size it declares once decompressed.
+		Compressed({ decompressed : Opt(U64), data : List(U8) }),
 		Encrypted,
 		Unknown({ preview : Str }),
 	]

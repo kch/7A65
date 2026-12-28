@@ -49,6 +49,10 @@ with problems, each problem naming the tag it was found in:
 
     Anneessens.mp3: ID3v2.4.0: grouping repaired (double-encoded-utf8)
 
+With `--notes` it also lists things that aren't wrong, such as a frame stored
+compressed, which `tags` keeps as is (the JSON carries the zlib data for
+anyone who wants to inflate it). Notes never change the exit status.
+
 ## What it reads
 
 - ID3v1, ID3v1.1 and Enhanced TAG
@@ -92,6 +96,8 @@ When several things go wrong, the most serious one wins.
     --brief     just the main fields
     --cover     with --brief, the cover beside them
     --check     quiet for good files, one line for the rest
+    --notes     with --check, also list what isn't wrong but worth knowing:
+                tags in odd places, frames stored compressed or encrypted
     --json      JSON even on a terminal
     --text      readable text with no color, even when piped
     --color     colored text even when piped or with NO_COLOR set

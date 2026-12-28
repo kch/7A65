@@ -161,7 +161,12 @@ Tags :: [].{
 		Owned(o) => [("type", JsonOut.str("owned")), ("owner", JsonOut.str(o.owner)), ("data_size", JsonOut.num(o.size)), ("preview", JsonOut.str(o.preview))]
 		Object(o) => [("type", JsonOut.str("object")), ("mime", JsonOut.str(o.mime)), ("file", JsonOut.str(o.file)), ("desc", JsonOut.str(o.desc)), ("data_size", JsonOut.num(o.size))]
 		Field(v) => [("type", JsonOut.str("field")), ("values", JsonOut.strs([v]))]
-		Compressed => [("type", JsonOut.str("compressed"))]
+		Compressed({ decompressed, data }) =>
+			[("type", JsonOut.str("compressed")), ("data_size", JsonOut.num(data.len())), ("data_base64", JsonOut.str(Bytes.base64(data)))]
+				.concat(match decompressed {
+					Known(n) => [("decompressed_size", JsonOut.num(n))]
+					Missing => []
+				})
 		Encrypted => [("type", JsonOut.str("encrypted"))]
 		Unknown({ preview }) => [("type", JsonOut.str("unknown")), ("preview", JsonOut.str(preview))]
 	}

@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"compress/zlib"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"image"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -712,5 +715,46 @@ func TestRepairedLast(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	if len(lines) < 2 || !strings.HasPrefix(lines[len(lines)-2], "Repaired") {
 		t.Errorf("Repaired not the last field:\n%s", out.String())
+	}
+}
+
+// A compressed frame is a note, not a problem: plain --check stays quiet with
+// exit 0, --notes lists it, and the JSON carries the zlib stream and declared
+// size, which a consumer can inflate back to the frame.
+func TestCompressedFrame(t *testing.T) {
+	plain := text("Inflated title")
+	var z bytes.Buffer
+	w := zlib.NewWriter(&z)
+	w.Write(plain)
+	w.Close()
+	body := append([]byte{0, 0, 0, byte(len(plain))}, z.Bytes()...)
+	frame := append([]byte("TIT2"), 0, 0, 0, byte(len(body)), 0, 0x80)
+	frame = append(frame, body...)
+	path := writeFile(t, "z.mp3", v23Tag(frame), []byte{0xFF, 0xFB, 0x90, 0})
+	check := func(args ...string) (string, int) {
+		var out, errs bytes.Buffer
+		code := runWith(append(args, path), nil, &out, &errs, false)
+		return out.String(), code
+	}
+	if out, code := check("--check"); out != "" || code != 0 {
+		t.Errorf("--check: exit %d, output %q", code, out)
+	}
+	if out, code := check("--check", "--notes"); !strings.Contains(out, "note: ID3v2.3.0 TIT2: compressed, not decoded") || code != 0 {
+		t.Errorf("--check --notes: exit %d, output %q", code, out)
+	}
+	f := runJSON(t, path)[0].Tags[0].Frames[0]
+	if f.Type != "compressed" || f.DecompressedSize == nil || *f.DecompressedSize != uint64(len(plain)) {
+		t.Fatalf("frame: %+v", f)
+	}
+	stream, err := base64.StdEncoding.DecodeString(f.DataBase64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := zlib.NewReader(bytes.NewReader(stream))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := io.ReadAll(r); !bytes.Equal(got, plain) {
+		t.Errorf("inflated %q, want %q", got, plain)
 	}
 }

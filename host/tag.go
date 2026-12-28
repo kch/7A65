@@ -132,6 +132,9 @@ type Frame struct {
 	Owner       string   `json:"owner"`
 	File        string   `json:"file"`
 	Preview     string   `json:"preview"`
+	// A compressed frame's zlib stream, for whoever wants to inflate it.
+	DataBase64       string  `json:"data_base64"`
+	DecompressedSize *uint64 `json:"decompressed_size"`
 }
 
 // decodeTag decodes the parser's JSON for one tag.
@@ -162,13 +165,39 @@ func (t Tag) MarshalJSON() ([]byte, error) {
 // about tags that run past their space, tag and frame warnings, and clean
 // fields that held unusable values. Notes that only say where a tag was found
 // are not problems.
+// placeNote reports whether a file note only says where a tag sits, which
+// is unusual but not wrong.
+func placeNote(n string) bool {
+	return strings.Contains(n, " follows ") || strings.Contains(n, "in the middle of the file")
+}
+
+// notes lists what --check --notes adds: things worth knowing that are not
+// problems, so they never change the exit status. Tags in unusual places,
+// and frames stored compressed or encrypted, which are kept but not decoded.
+func (r FileResult) notes() []string {
+	var out []string
+	for _, n := range r.Notes {
+		if placeNote(n) {
+			out = append(out, n)
+		}
+	}
+	for _, t := range r.Tags {
+		for _, f := range t.Frames {
+			if f.Type == "compressed" || f.Type == "encrypted" {
+				out = append(out, tagName(t)+" "+f.ID+": "+f.Type+", not decoded")
+			}
+		}
+	}
+	return out
+}
+
 func (r FileResult) problems() []string {
 	if r.Error != "" {
 		return []string{r.Error}
 	}
 	var out []string
 	for _, n := range r.Notes {
-		if !strings.Contains(n, " follows ") && !strings.Contains(n, "in the middle of the file") {
+		if !placeNote(n) {
 			out = append(out, n)
 		}
 	}
