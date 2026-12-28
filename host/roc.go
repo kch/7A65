@@ -11,7 +11,10 @@ package main
 */
 import "C"
 
-import "unsafe"
+import (
+	"bytes"
+	"unsafe"
+)
 
 // parseRegion hands one tag region to the Roc parser and returns its JSON.
 func parseRegion(region []byte) []byte {
@@ -23,7 +26,16 @@ func parseRegion(region []byte) []byte {
 		p = C.tags_parse((*C.uint8_t)(unsafe.Pointer(&region[0])), C.size_t(len(region)), &n)
 	}
 	defer C.free(unsafe.Pointer(p))
-	return C.GoBytes(unsafe.Pointer(p), C.int(n))
+	return goBytes(unsafe.Pointer(p), uint64(n))
+}
+
+// goBytes copies n bytes from C memory at p into Go memory. C.GoBytes takes
+// its length as a C int, which a result over 2 GB would overflow.
+func goBytes(p unsafe.Pointer, n uint64) []byte {
+	if n == 0 {
+		return []byte{}
+	}
+	return bytes.Clone(unsafe.Slice((*byte)(p), n))
 }
 
 // coverOf asks Roc for one tag region's cover image; nil when it has none.
@@ -37,7 +49,7 @@ func coverOf(region []byte) []byte {
 	if n == 0 {
 		return nil
 	}
-	return C.GoBytes(unsafe.Pointer(p), C.int(n))
+	return goBytes(unsafe.Pointer(p), uint64(n))
 }
 
 // liveAllocs counts Roc allocations not yet released, for leak checks.

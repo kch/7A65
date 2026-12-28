@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"unsafe"
 )
 
 // sparseMatchesFull reports whether a sparse read of tag gives the parser
@@ -245,5 +246,19 @@ func TestTooBigText(t *testing.T) {
 				t.Errorf("%s lacks %q:\n%s", view, want, out.String())
 			}
 		}
+	}
+}
+
+// goBytes copies the bytes it is pointed at, any number of them: its length
+// is never narrowed to a C int.
+func TestGoBytes(t *testing.T) {
+	src := []byte("cover bytes")
+	got := goBytes(unsafe.Pointer(&src[0]), uint64(len(src)))
+	src[0] = 'X'
+	if string(got) != "cover bytes" {
+		t.Errorf("got %q", got)
+	}
+	if got := goBytes(nil, 0); got == nil || len(got) != 0 {
+		t.Errorf("empty: %#v", got)
 	}
 }
