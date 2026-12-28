@@ -36,6 +36,9 @@ scale Windows Media Player writes.
 
 The tag model is Roc; the host is Go.
 
+- `Model.roc` declares the tag model every reader shares: the kind of tag,
+  its frames and their bodies, and the clean record. Fields that derive from
+  others (year from date, stars from rating) are not stored.
 - `Id3.roc` parses one tag region (bytes in) into typed tags and frames and
   the clean record, and writes them out as JSON. `JsonOut.roc` escapes and
   assembles the JSON; `Names.roc` holds the genre, picture type and

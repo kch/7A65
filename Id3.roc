@@ -7,6 +7,7 @@
 ## frame, and parsing goes on with the next one.
 
 import JsonOut
+import Model
 import Names
 
 Id3 :: [].{
@@ -38,14 +39,13 @@ Id3 :: [].{
 	}
 
 	## The typed tag for one tag region.
-	read : List(U8) -> Tag
+	read : List(U8) -> Model.Tag
 	read = |bytes| match bytes {
 		[0x49, 0x44, 0x33, ..] => Id3.read_v2(bytes)
 		[0x54, 0x41, 0x47, 0x2B, ..] => Id3.read_enhanced(bytes)
 		[0x54, 0x41, 0x47, ..] => Id3.read_v1(bytes)
 		_ => {
-			kind: "unknown",
-			version: "",
+			kind: Unknown,
 			size: bytes.len(),
 			flags: [],
 			warnings: ["region does not start with an ID3 or TAG header"],
@@ -56,7 +56,7 @@ Id3 :: [].{
 
 	# ID3v2
 
-	read_v2 : List(U8) -> Tag
+	read_v2 : List(U8) -> Model.Tag
 	read_v2 = |raw| {
 		major = Id3.byte(raw, 3)
 		revision = Id3.byte(raw, 4)
@@ -64,7 +64,6 @@ Id3 :: [].{
 		declared = Id3.syncsafe(raw, 6)
 		available = Id3.sat_sub(raw.len(), 10)
 		stored = raw.sublist({ start: 10, len: U64.min(declared, available) })
-		version = "2.${major.to_str()}.${revision.to_str()}"
 		var $warnings = []
 		if declared > available {
 			$warnings = $warnings.append("tag says ${declared.to_str()} bytes, region holds ${available.to_str()}")
@@ -75,8 +74,7 @@ Id3 :: [].{
 		tag_unsync = Id3.flag_set(f, 0x80)
 		if major < 2 or major > 4 {
 			{
-				kind: "id3v2",
-				version,
+				kind: Id3v2({ major, revision }),
 				size: raw.len(),
 				flags,
 				warnings: $warnings.append("unsupported ID3v2 version, frames not read"),
@@ -85,8 +83,7 @@ Id3 :: [].{
 			}
 		} else if major == 2 and Id3.flag_set(f, 0x40) {
 			{
-				kind: "id3v2",
-				version,
+				kind: Id3v2({ major, revision }),
 				size: raw.len(),
 				flags,
 				warnings: $warnings.append("compressed ID3v2.2 tag, frames not read"),
@@ -106,8 +103,7 @@ Id3 :: [].{
 			walked = Id3.read_frames(body, start, major, tag_unsync)
 			frames = walked.frames
 			{
-				kind: "id3v2",
-				version,
+				kind: Id3v2({ major, revision }),
 				size: raw.len(),
 				flags,
 				warnings: $warnings.concat(walked.warnings),
@@ -138,7 +134,7 @@ Id3 :: [].{
 		$out
 	}
 
-	read_frames : List(U8), U64, U8, Bool -> { frames : List(Frame), warnings : List(Str) }
+	read_frames : List(U8), U64, U8, Bool -> { frames : List(Model.Frame), warnings : List(Str) }
 	read_frames = |body, start, major, tag_unsync| {
 		n = body.len()
 		header = if (major == 2) 6 else 10
@@ -240,7 +236,7 @@ Id3 :: [].{
 			p + 4 <= n and Id3.valid_id(body.sublist({ start: p, len: 4 }))
 	}
 
-	read_frame : U8, Str, U64, U8, U8, List(U8), Bool -> Frame
+	read_frame : U8, Str, U64, U8, U8, List(U8), Bool -> Model.Frame
 	read_frame = |major, id, size, f1, f2, data, tag_unsync| {
 		if major == 2 {
 			{ id, size, flags: [], warnings: [], body: Id3.read_body(major, id, data) }
@@ -323,7 +319,7 @@ Id3 :: [].{
 	}
 
 	## The body of one frame, by what the frame ID says it holds.
-	read_body : U8, Str, List(U8) -> Body
+	read_body : U8, Str, List(U8) -> Model.Body
 	read_body = |major, raw_id, d| {
 		id = if (major == 2) Names.v23_id(raw_id) else raw_id
 		enc = Id3.byte(d, 0)
@@ -373,7 +369,7 @@ Id3 :: [].{
 
 	# ID3v1 and Enhanced TAG
 
-	read_v1 : List(U8) -> Tag
+	read_v1 : List(U8) -> Model.Tag
 	read_v1 = |b| {
 		v11 = b.len() >= 128 and Id3.byte(b, 125) == 0 and Id3.byte(b, 126) != 0
 		title = Id3.v1_text(b, 3, 30)
@@ -394,8 +390,7 @@ Id3 :: [].{
 			$warnings = $warnings.append("ID3v1 tag is ${b.len().to_str()} bytes, not 128")
 		} else {}
 		{
-			kind: "id3v1",
-			version: if (v11) "1.1" else "1.0",
+			kind: Id3v1({ track: v11 }),
 			size: b.len(),
 			flags: [],
 			warnings: $warnings,
@@ -405,10 +400,9 @@ Id3 :: [].{
 				title: Id3.known_text(title),
 				artist: Id3.known_text(artist),
 				album: Id3.known_text(album),
-				year: Id3.year_of(year),
 				date: Id3.known_text(year),
 				comment: Id3.known_text(comment),
-				track: if (v11) Known(track) else Missing,
+				track: { number: if (v11) Known(track) else Missing, total: Missing },
 				genres: if (genre == "") [] else [genre],
 			},
 		}
@@ -416,7 +410,7 @@ Id3 :: [].{
 
 	## Enhanced TAG holds the next 60 bytes of title, artist and album after the
 	## ID3v1 tag's 30, plus a free-text genre, a speed and start and end times.
-	read_enhanced : List(U8) -> Tag
+	read_enhanced : List(U8) -> Model.Tag
 	read_enhanced = |b| {
 		title = Id3.v1_text(b, 4, 60)
 		artist = Id3.v1_text(b, 64, 60)
@@ -433,8 +427,7 @@ Id3 :: [].{
 		end = Id3.v1_text(b, 221, 6)
 		field = |id, value| { id, size: 0, flags: [], warnings: [], body: Field(value) }
 		{
-			kind: "id3v1-enhanced",
-			version: "TAG+",
+			kind: EnhancedTag,
 			size: b.len(),
 			flags: [],
 			warnings: if (b.len() < 227) ["Enhanced TAG is ${b.len().to_str()} bytes, not 227"] else [],
@@ -466,32 +459,28 @@ Id3 :: [].{
 
 	# The clean record
 
-	empty_clean : Clean
+	empty_clean : Model.Clean
 	empty_clean = {
 		title: Missing,
 		artist: Missing,
 		album: Missing,
 		album_artist: Missing,
-		track: Missing,
-		track_total: Missing,
-		disc: Missing,
-		disc_total: Missing,
+		track: { number: Missing, total: Missing },
+		disc: { number: Missing, total: Missing },
 		date: Missing,
-		year: Missing,
 		genres: [],
 		comment: Missing,
 		bpm: Missing,
 		key: Missing,
 		compilation: Missing,
 		rating: Missing,
-		stars: Missing,
 		composer: Missing,
 		grouping: Missing,
 		pictures: 0,
 		lyrics: False,
 	}
 
-	clean_v2 : List(Frame) -> Clean
+	clean_v2 : List(Model.Frame) -> Model.Clean
 	clean_v2 = |frames| {
 		text = |ids| Id3.first_text(frames, ids)
 		track = Id3.position(text(["TRCK", "TRK"]))
@@ -503,15 +492,9 @@ Id3 :: [].{
 			artist: text(["TPE1", "TP1"]),
 			album: text(["TALB", "TAL"]),
 			album_artist: text(["TPE2", "TP2"]),
-			track: track.number,
-			track_total: track.total,
-			disc: disc.number,
-			disc_total: disc.total,
+			track,
+			disc,
 			date,
-			year: match date {
-				Known(d) => Id3.year_of(d)
-				Missing => Missing
-			},
 			genres: Id3.genres_of(frames),
 			comment: Id3.comment_of(frames),
 			bpm: text(["TBPM", "TBP"]),
@@ -521,10 +504,6 @@ Id3 :: [].{
 				Missing => Missing
 			},
 			rating,
-			stars: match rating {
-				Known(r) => Known(Id3.stars(r))
-				Missing => Missing
-			},
 			composer: text(["TCOM", "TCM"]),
 			grouping: text(["TIT1", "TT1"]),
 			pictures: frames.keep_if(|f| match f.body {
@@ -539,7 +518,7 @@ Id3 :: [].{
 	}
 
 	## The values of the first text frame among `ids` that has text, joined.
-	first_text : List(Frame), List(Str) -> Opt(Str)
+	first_text : List(Model.Frame), List(Str) -> Model.Opt(Str)
 	first_text = |frames, ids| {
 		var $found = Missing
 		for f in frames {
@@ -561,7 +540,7 @@ Id3 :: [].{
 	}
 
 	## "3/12" as track 3 of 12. Either half may be missing.
-	position : Opt(Str) -> { number : Opt(U64), total : Opt(U64) }
+	position : Model.Opt(Str) -> { number : Model.Opt(U64), total : Model.Opt(U64) }
 	position = |text| match text {
 		Missing => { number: Missing, total: Missing }
 		Known(s) => {
@@ -574,7 +553,7 @@ Id3 :: [].{
 	}
 
 	## TDRC in ID3v2.4; TYER with TDAT (DDMM) in ID3v2.3 and 2.2.
-	date_of : List(Frame) -> Opt(Str)
+	date_of : List(Model.Frame) -> Model.Opt(Str)
 	date_of = |frames| match Id3.first_text(frames, ["TDRC"]) {
 		Known(d) => Known(d)
 		Missing => match Id3.first_text(frames, ["TYER", "TYE"]) {
@@ -591,7 +570,7 @@ Id3 :: [].{
 		}
 	}
 
-	year_of : Str -> Opt(U64)
+	year_of : Str -> Model.Opt(U64)
 	year_of = |date| {
 		head = date.to_utf8().take_first(4)
 		if (head.len() == 4) Id3.known_num(Str.from_utf8_lossy(head)) else Missing
@@ -600,7 +579,7 @@ Id3 :: [].{
 	## Genre names from TCON. "(13)" and "13" are ID3v1 genre numbers, "(RX)"
 	## and "(CR)" are Remix and Cover, "((" starts literal text, and text after
 	## the references refines them, so "(4)Eurodisco" gives both names.
-	genres_of : List(Frame) -> List(Str)
+	genres_of : List(Model.Frame) -> List(Str)
 	genres_of = |frames| {
 		var $values = []
 		for f in frames {
@@ -666,7 +645,7 @@ Id3 :: [].{
 
 	## The comment with no description, or else the first one that isn't an
 	## iTunes data comment such as iTunNORM or iTunSMPB.
-	comment_of : List(Frame) -> Opt(Str)
+	comment_of : List(Model.Frame) -> Model.Opt(Str)
 	comment_of = |frames| {
 		var $plain = Missing
 		var $other = Missing
@@ -688,7 +667,7 @@ Id3 :: [].{
 		if ($plain != Missing) $plain else $other
 	}
 
-	first_rating : List(Frame) -> Opt(U8)
+	first_rating : List(Model.Frame) -> Model.Opt(U8)
 	first_rating = |frames| {
 		var $found = Missing
 		for f in frames {
@@ -720,10 +699,10 @@ Id3 :: [].{
 			5
 	}
 
-	known_text : Str -> Opt(Str)
+	known_text : Str -> Model.Opt(Str)
 	known_text = |s| if (s.trim() == "") Missing else Known(s.trim())
 
-	known_num : Str -> Opt(U64)
+	known_num : Str -> Model.Opt(U64)
 	known_num = |s| match U64.from_str(s.trim()) {
 		Ok(n) => Known(n)
 		Err(_) => Missing
@@ -865,10 +844,10 @@ Id3 :: [].{
 
 	# JSON
 
-	to_json : Tag -> Str
+	to_json : Model.Tag -> Str
 	to_json = |t| JsonOut.obj([
-		("kind", JsonOut.str(t.kind)),
-		("version", JsonOut.str(t.version)),
+		("kind", JsonOut.str(Id3.kind_name(t.kind))),
+		("version", JsonOut.str(Id3.kind_version(t.kind))),
 		("size", JsonOut.num(t.size)),
 		("flags", JsonOut.strs(t.flags)),
 		("warnings", JsonOut.strs(t.warnings)),
@@ -876,7 +855,32 @@ Id3 :: [].{
 		("frames", JsonOut.arr(t.frames.map(Id3.frame_json))),
 	])
 
-	frame_json : Frame -> Str
+	## The kind of tag, as the JSON names it.
+	kind_name : Model.Kind -> Str
+	kind_name = |k| match k {
+		Id3v2(_) => "id3v2"
+		Id3v1(_) => "id3v1"
+		EnhancedTag => "id3v1-enhanced"
+		Unknown => "unknown"
+	}
+
+	## The version, as the JSON writes it: "2.3.0", "1.1", "TAG+", or empty.
+	kind_version : Model.Kind -> Str
+	kind_version = |k| match k {
+		Id3v2({ major, revision }) => "2.${major.to_str()}.${revision.to_str()}"
+		Id3v1({ track }) => if (track) "1.1" else "1.0"
+		EnhancedTag => "TAG+"
+		Unknown => ""
+	}
+
+	## The year a clean record's date starts with.
+	clean_year : Model.Clean -> Model.Opt(U64)
+	clean_year = |c| match c.date {
+		Known(d) => Id3.year_of(d)
+		Missing => Missing
+	}
+
+	frame_json : Model.Frame -> Str
 	frame_json = |f| {
 		base = [
 			("id", JsonOut.str(f.id)),
@@ -887,7 +891,7 @@ Id3 :: [].{
 		JsonOut.obj(base.concat(Id3.body_pairs(f.body)))
 	}
 
-	body_pairs : Body -> List((Str, Str))
+	body_pairs : Model.Body -> List((Str, Str))
 	body_pairs = |body| match body {
 		Text(vs) => [("type", JsonOut.str("text")), ("values", JsonOut.strs(vs))]
 		UserText({ desc, values }) => [("type", JsonOut.str("user-text")), ("desc", JsonOut.str(desc)), ("values", JsonOut.strs(values))]
@@ -912,7 +916,7 @@ Id3 :: [].{
 		Unknown({ preview }) => [("type", JsonOut.str("unknown")), ("preview", JsonOut.str(preview))]
 	}
 
-	clean_json : Clean -> Str
+	clean_json : Model.Clean -> Str
 	clean_json = |c| {
 		s = |key, o| match o {
 			Known(v) => [(key, JsonOut.str(v))]
@@ -926,12 +930,12 @@ Id3 :: [].{
 			.concat(s("artist", c.artist))
 			.concat(s("album", c.album))
 			.concat(s("album_artist", c.album_artist))
-			.concat(n("track", c.track))
-			.concat(n("track_total", c.track_total))
-			.concat(n("disc", c.disc))
-			.concat(n("disc_total", c.disc_total))
+			.concat(n("track", c.track.number))
+			.concat(n("track_total", c.track.total))
+			.concat(n("disc", c.disc.number))
+			.concat(n("disc_total", c.disc.total))
 			.concat(s("date", c.date))
-			.concat(n("year", c.year))
+			.concat(n("year", Id3.clean_year(c)))
 			.concat(if (c.genres.is_empty()) [] else [("genres", JsonOut.strs(c.genres))])
 			.concat(s("comment", c.comment))
 			.concat(s("bpm", c.bpm))
@@ -949,8 +953,8 @@ Id3 :: [].{
 				},
 			)
 			.concat(
-				match c.stars {
-					Known(v) => [("stars", JsonOut.num(v.to_u64()))]
+				match c.rating {
+					Known(v) => [("stars", JsonOut.num(Id3.stars(v).to_u64()))]
 					Missing => []
 				},
 			)
@@ -962,62 +966,6 @@ Id3 :: [].{
 	}
 }
 
-Opt(a) : [Missing, Known(a)]
-
-Tag : {
-	kind : Str,
-	version : Str,
-	size : U64,
-	flags : List(Str),
-	warnings : List(Str),
-	frames : List(Frame),
-	clean : Clean,
-}
-
-Frame : { id : Str, size : U64, flags : List(Str), warnings : List(Str), body : Body }
-
-Note : { lang : Str, desc : Str, text : Str }
-
-Body : [
-	Text(List(Str)),
-	UserText({ desc : Str, values : List(Str) }),
-	Comment(Note),
-	Lyrics(Note),
-	Picture({ mime : Str, kind : U8, desc : Str, size : U64, data : List(U8) }),
-	Url(Str),
-	UserUrl({ desc : Str, url : Str }),
-	Popularimeter({ email : Str, rating : U8, count : U64 }),
-	Owned({ owner : Str, size : U64, preview : Str }),
-	Object({ mime : Str, file : Str, desc : Str, size : U64 }),
-	Field(Str),
-	Compressed,
-	Encrypted,
-	Unknown({ preview : Str }),
-]
-
-Clean : {
-	title : Opt(Str),
-	artist : Opt(Str),
-	album : Opt(Str),
-	album_artist : Opt(Str),
-	track : Opt(U64),
-	track_total : Opt(U64),
-	disc : Opt(U64),
-	disc_total : Opt(U64),
-	date : Opt(Str),
-	year : Opt(U64),
-	genres : List(Str),
-	comment : Opt(Str),
-	bpm : Opt(Str),
-	key : Opt(Str),
-	compilation : Opt(Bool),
-	rating : Opt(U8),
-	stars : Opt(U8),
-	composer : Opt(Str),
-	grouping : Opt(Str),
-	pictures : U64,
-	lyrics : Bool,
-}
 
 # Tests. Fixtures are built here from synthetic text.
 
@@ -1058,19 +1006,19 @@ expect {
 	tag = [0x49, 0x44, 0x33, 3, 0, 0, 0, 0, (size // 128).to_u8_wrap(), (size % 128).to_u8_wrap()].concat(frames)
 	t = Id3.read(tag)
 	c = t.clean
-	t.version == "2.3.0"
+	t.kind == Id3v2({ major: 3, revision: 0 })
 		and t.warnings == []
 		and t.frames.len() == 10
 		and c.title == Known("Sample Title")
 		and c.artist == Known("T\u(e9)")
-		and c.track == Known(3)
-		and c.track_total == Known(12)
+		and c.track.number == Known(3)
+		and c.track.total == Known(12)
 		and c.genres == ["Rock"]
 		and c.comment == Known("a note")
 		and c.date == Known("1999-12-24")
-		and c.year == Known(1999)
+		and Id3.clean_year(c) == Known(1999)
 		and c.rating == Known(196)
-		and c.stars == Known(4)
+		and c.rating == Known(196)
 		and (t.frames.get(9) ?? { id: "", size: 0, flags: [], warnings: [], body: Encrypted }).body == Picture({ mime: "image/png", kind: 3, desc: "front", size: 4, data: [1, 2, 3, 4] })
 		and t.clean.pictures == 1
 }
@@ -1090,10 +1038,10 @@ expect {
 	tag = [0x49, 0x44, 0x33, 4, 0, 0].concat(ss(size)).concat(frames)
 	t = Id3.read(tag)
 	txxx = (t.frames.get(3) ?? { id: "", size: 0, flags: [], warnings: [], body: Encrypted })
-	t.version == "2.4.0"
+	t.kind == Id3v2({ major: 4, revision: 0 })
 		and t.clean.artist == Known("One; Two")
 		and t.clean.date == Known("2001-02-03")
-		and t.clean.year == Known(2001)
+		and Id3.clean_year(t.clean) == Known(2001)
 		and t.clean.genres == ["Pop", "Synth"]
 		and txxx.flags == ["unsynchronized", "data-length"]
 		and txxx.body == UserText({ desc: "a\u(ff)\u(e0)", values: [] })
@@ -1109,7 +1057,7 @@ expect {
 	tag = [0x49, 0x44, 0x33, 2, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames)
 	t = Id3.read(tag)
 	pic = (t.frames.get(2) ?? { id: "", size: 0, flags: [], warnings: [], body: Encrypted })
-	t.version == "2.2.0"
+	t.kind == Id3v2({ major: 2, revision: 0 })
 		and t.clean.title == Known("Old Title")
 		and t.clean.artist == Known("Old Artist")
 		and pic.body == Picture({ mime: "JPG", kind: 3, desc: "", size: 2, data: [9, 9] })
@@ -1127,10 +1075,10 @@ expect {
 		.concat(pad("hi", 28))
 		.concat([0, 7, 17])
 	t = Id3.read(tag)
-	t.version == "1.1"
+	t.kind == Id3v1({ track: True })
 		and t.clean.title == Known("Short Title")
-		and t.clean.track == Known(7)
-		and t.clean.year == Known(1987)
+		and t.clean.track.number == Known(7)
+		and Id3.clean_year(t.clean) == Known(1987)
 		and t.clean.genres == ["Rock"]
 }
 
@@ -1151,7 +1099,7 @@ expect {
 
 expect Id3.read([0x49, 0x44, 0x33]).frames == []
 expect Id3.read([0x49, 0x44, 0x33, 3, 0, 0, 0x7F, 0x7F, 0x7F, 0x7F]).warnings != []
-expect Id3.read([0x54, 0x41, 0x47]).version == "1.0"
+expect Id3.read([0x54, 0x41, 0x47]).kind == Id3v1({ track: False })
 expect Id3.parse([]).starts_with("{\"kind\":\"unknown\"")
 
 # A frame with a junk ID whose size lands on the next frame is kept, and the
