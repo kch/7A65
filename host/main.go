@@ -1,0 +1,87 @@
+// Command id3 prints every ID3 tag in audio files: colored text on a
+// terminal, JSON lines otherwise. It never writes to the files it reads.
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+)
+
+const usage = `usage: id3 [--json | --color] FILE...
+
+Prints every ID3 tag in each FILE: stacked ID3v2 tags at the start, an
+appended ID3v2.4 tag, ID3v1 and Enhanced TAG at the end. For each tag it
+shows a clean summary (title, artist, track, date, genre...) and the raw
+frames. Files are only read.
+
+Output is colored text when stdout is a terminal, and JSON otherwise:
+one object per file, one per line.
+
+  --json    JSON even on a terminal
+  --color   colored text even when piped
+  -h        this help
+`
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, isTerminal(os.Stdout)))
+}
+
+// run is the whole command; it returns the exit status: 0 when every file
+// was read, 1 when any could not be, 2 for bad usage.
+func run(args []string, stdout, stderr io.Writer, terminal bool) int {
+	text := terminal
+	var files []string
+	for i, a := range args {
+		switch a {
+		case "-h", "--help":
+			fmt.Fprint(stdout, usage)
+			return 0
+		case "--json":
+			text = false
+		case "--color":
+			text = true
+		case "--":
+			files = append(files, args[i+1:]...)
+		default:
+			if len(a) > 1 && a[0] == '-' {
+				fmt.Fprintf(stderr, "id3: unknown option %s\n\n%s", a, usage)
+				return 2
+			}
+			files = append(files, a)
+			continue
+		}
+		if a == "--" {
+			break
+		}
+	}
+	if len(files) == 0 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	status := 0
+	enc := json.NewEncoder(stdout)
+	enc.SetEscapeHTML(false)
+	for i, path := range files {
+		r := readFile(path)
+		if r.Error != "" {
+			status = 1
+		}
+		if text {
+			if i > 0 {
+				fmt.Fprintln(stdout)
+			}
+			render(stdout, r, true)
+		} else if err := enc.Encode(r); err != nil {
+			fmt.Fprintf(stderr, "id3: %v\n", err)
+			return 1
+		}
+	}
+	return status
+}
+
+func isTerminal(f *os.File) bool {
+	st, err := f.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice != 0
+}

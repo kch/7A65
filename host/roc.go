@@ -1,0 +1,30 @@
+package main
+
+/*
+#cgo CFLAGS: -O2
+#cgo darwin,arm64 LDFLAGS: ${SRCDIR}/../lib/arm64mac/libapp.a
+#cgo darwin,amd64 LDFLAGS: ${SRCDIR}/../lib/x64mac/libapp.a
+#cgo linux,arm64 LDFLAGS: ${SRCDIR}/../lib/arm64musl/libapp.a
+#cgo linux,amd64 LDFLAGS: ${SRCDIR}/../lib/x64musl/libapp.a
+#include <stdlib.h>
+#include "roc_host.h"
+*/
+import "C"
+
+import "unsafe"
+
+// parseRegion hands one tag region to the Roc parser and returns its JSON.
+func parseRegion(region []byte) []byte {
+	var n C.size_t
+	var p *C.uint8_t
+	if len(region) == 0 {
+		p = C.id3_parse(nil, 0, &n)
+	} else {
+		p = C.id3_parse((*C.uint8_t)(unsafe.Pointer(&region[0])), C.size_t(len(region)), &n)
+	}
+	defer C.free(unsafe.Pointer(p))
+	return C.GoBytes(unsafe.Pointer(p), C.int(n))
+}
+
+// liveAllocs counts Roc allocations not yet released, for leak checks.
+func liveAllocs() int64 { return int64(C.id3_live_allocs) }
