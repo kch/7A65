@@ -48,7 +48,7 @@ Ape :: [].{
 			$warnings = $warnings.append("tag says ${declared.to_str()} bytes, region holds ${expected.to_str()}")
 		} else {}
 		{
-			kind: Ape({ version: if (number == 1000) 1 else 2 }),
+			kind: Ape(if (number == 1000) V1 else if (number == 2000) V2 else Other(number)),
 			size: n,
 			flags: $flags,
 			warnings: $warnings.concat(walked.warnings),
@@ -252,7 +252,7 @@ expect {
 	head = |flags| "APETAGEX".to_utf8().concat(le(2000)).concat(le(items.len() + 32)).concat(le(8)).concat(le(flags)).concat(List.repeat(0, 8))
 	t = Ape.read(head(0xA0000000).concat(items).concat(head(0x80000000)))
 	c = t.clean
-	t.kind == Ape({ version: 2 })
+	t.kind == Ape(V2)
 		and t.flags == ["header", "footer"]
 		and t.warnings == []
 		and t.frames.len() == 8
@@ -274,7 +274,7 @@ expect {
 	items = le(5).concat(le(0)).concat("Title".to_utf8()).concat([0, 0x63, 0x61, 0x66, 0xE9, 0])
 	foot = "APETAGEX".to_utf8().concat(le(1000)).concat(le(items.len() + 32)).concat(le(1)).concat(List.repeat(0, 12))
 	t = Ape.read(items.concat(foot))
-	t.kind == Ape({ version: 1 }) and t.warnings == [] and t.frames.map(|f| f.warnings) == [[]] and t.clean.title == Known("caf\u(e9)")
+	t.kind == Ape(V1) and t.warnings == [] and t.frames.map(|f| f.warnings) == [[]] and t.clean.title == Known("caf\u(e9)")
 }
 
 # A header with no footer, and an item larger than the tag.

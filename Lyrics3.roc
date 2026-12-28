@@ -15,7 +15,7 @@ Lyrics3 :: [].{
 		if v1 {
 			lyrics = bytes.sublist({ start: 11, len: n - 20 })
 			{
-				kind: Lyrics3({ version: 1 }),
+				kind: Lyrics3(V1),
 				size: n,
 				flags: [],
 				warnings: [],
@@ -33,7 +33,7 @@ Lyrics3 :: [].{
 				$warnings = $warnings.append("tag says ${Lyrics3.size_text(bytes.sublist({ start: n - 15, len: 6 }))} bytes, region holds ${end.to_str()}")
 			} else {}
 			{
-				kind: Lyrics3({ version: 2 }),
+				kind: Lyrics3(V2),
 				size: n,
 				flags: [],
 				warnings: $warnings.concat(walked.warnings),
@@ -131,7 +131,7 @@ expect {
 		.concat(field("EAR", "Sample Artist"))
 		.concat(field("ETT", "Sample Title"))
 	t = Lyrics3.read(body.concat(pad(body.count_utf8_bytes(), 6)).concat("LYRICS200").to_utf8())
-	t.kind == Lyrics3({ version: 2 })
+	t.kind == Lyrics3(V2)
 		and t.warnings == []
 		and t.frames.map(|f| f.id) == ["IND", "LYR", "EAL", "EAR", "ETT"]
 		and t.clean.album == Known("Sample Album")
@@ -142,7 +142,7 @@ expect {
 
 expect {
 	t = Lyrics3.read("LYRICSBEGINla laLYRICSEND".to_utf8())
-	t.kind == Lyrics3({ version: 1 }) and t.frames.map(|f| f.size) == [5] and t.clean.lyrics
+	t.kind == Lyrics3(V1) and t.frames.map(|f| f.size) == [5] and t.clean.lyrics
 }
 
 # A field with a bad size ends the fields with a warning.

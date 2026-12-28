@@ -388,7 +388,7 @@ Id3 :: [].{
 			# ID3v2.2 pictures name the format in 3 bytes instead of a MIME type.
 			format = Bytes.latin1(d.sublist({ start: 1, len: 3 }))
 			desc = Id3.take_term(d, 5, enc)
-			Picture({ mime: format, kind: Bytes.byte(d, 4), desc: Id3.decode(desc.value, enc), size: Bytes.sat_sub(d.len(), desc.next), data: d.drop_first(desc.next) })
+			Picture({ mime: format, kind: Bytes.byte(d, 4).to_u32(), desc: Id3.decode(desc.value, enc), size: Bytes.sat_sub(d.len(), desc.next), data: d.drop_first(desc.next) })
 		} else if id == "TXXX" {
 			desc = Id3.take_term(d, 1, enc)
 			UserText({ desc: Id3.decode(desc.value, enc), values: Id3.text_values(d.drop_first(desc.next), enc) })
@@ -403,7 +403,7 @@ Id3 :: [].{
 		} else if id == "APIC" {
 			mime = Id3.take_term(d, 1, 0)
 			desc = Id3.take_term(d, mime.next + 1, enc)
-			Picture({ mime: Bytes.latin1(mime.value), kind: Bytes.byte(d, mime.next), desc: Id3.decode(desc.value, enc), size: Bytes.sat_sub(d.len(), desc.next), data: d.drop_first(desc.next) })
+			Picture({ mime: Bytes.latin1(mime.value), kind: Bytes.byte(d, mime.next).to_u32(), desc: Id3.decode(desc.value, enc), size: Bytes.sat_sub(d.len(), desc.next), data: d.drop_first(desc.next) })
 		} else if id == "WXXX" {
 			desc = Id3.take_term(d, 1, enc)
 			url = Id3.take_term(d, desc.next, 0)
@@ -863,8 +863,9 @@ Id3 :: [].{
 		Id3v2({ major, revision }) => "2.${major.to_str()}.${revision.to_str()}"
 		Id3v1({ track }) => if (track) "1.1" else "1.0"
 		EnhancedTag => "TAG+"
-		Ape({ version }) => version.to_str()
-		Lyrics3({ version }) => version.to_str()
+		Ape(V1) | Lyrics3(V1) => "1"
+		Ape(V2) | Lyrics3(V2) => "2"
+		Ape(Other(n)) => n.to_str()
 		Flac => ""
 		Mp4 => ""
 		Unknown => ""
@@ -1137,7 +1138,7 @@ expect {
 	size = items.len() + 32
 	footer = "APETAGEX".to_utf8().concat([0xD0, 0x07, 0, 0, size.to_u8_wrap(), 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]).concat(List.repeat(0, 8))
 	t = Id3.read(items.concat(footer))
-	t.kind == Ape({ version: 2 }) and t.clean.title == Known("Footer Only")
+	t.kind == Ape(V2) and t.clean.title == Known("Footer Only")
 }
 
 # Values after the first take its byte order when they have no mark.

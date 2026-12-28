@@ -205,7 +205,7 @@ Names :: [].{
 	]
 
 	## What an APIC or PIC picture shows, by its picture type byte.
-	picture : U8 -> Str
+	picture : U32 -> Str
 	picture = |n| Names.pictures.get(n.to_u64()) ?? "Unknown"
 
 	pictures : List(Str)
