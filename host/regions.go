@@ -660,10 +660,14 @@ const pictureHead = 1024
 // its picture frames past their first pictureHead bytes, which stays zero:
 // frame sizes and positions are unchanged, so the parser reads the same
 // frames, and pictures keep their sizes. Pictures are nine tenths of the tag
-// bytes in a typical library. Wherever the layout could be misread (tag-level
-// unsynchronization, an ID3v2.4 size that could be syncsafe or plain, an
-// unreadable frame ID, a picture frame that is unsynchronized or
-// compressed), the rest of the tag is read whole.
+// bytes in a typical library.
+//
+// It walks the frames the way the parser does. An ID3v2.4 size with a high
+// bit set was written as a plain integer; otherwise it's taken as syncsafe,
+// which the parser also does when a frame or padding follows. Wherever the
+// walk could part from the parser's (tag-level unsynchronization, a size
+// byte with its high bit set, a header that isn't a frame where one should
+// be, a picture stored unsynchronized or compressed), the whole tag is read.
 func sparseID3(at func(int64, int64) ([]byte, error), off, n int64) ([]byte, error) {
 	if n < 10 {
 		return at(off, n)
@@ -701,7 +705,7 @@ func sparseID3(at func(int64, int64) ([]byte, error), off, n int64) ([]byte, err
 			ext = syncsafe(buf[10:14])
 		}
 		if 10+ext > end {
-			return buf, fill(14, n)
+			return buf, fill(10, n)
 		}
 		if err := fill(14, 10+ext); err != nil {
 			return nil, err
@@ -717,7 +721,7 @@ func sparseID3(at func(int64, int64) ([]byte, error), off, n int64) ([]byte, err
 			break
 		}
 		if !frameIDAt(h, map[byte]byte{2: 2, 3: 3, 4: 4}[major]) {
-			return buf, fill(pos, n)
+			return buf, fill(10, n)
 		}
 		var size int64
 		switch major {
@@ -726,8 +730,8 @@ func sparseID3(at func(int64, int64) ([]byte, error), off, n int64) ([]byte, err
 		case 3:
 			size = int64(binary.BigEndian.Uint32(h[4:8]))
 		default:
-			if syncsafe(h[4:8]) != int64(binary.BigEndian.Uint32(h[4:8])) {
-				return buf, fill(pos, n)
+			if !syncsafeOK(h[4:8]) {
+				return buf, fill(10, n)
 			}
 			size = syncsafe(h[4:8])
 		}

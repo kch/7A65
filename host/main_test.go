@@ -636,3 +636,23 @@ func TestSparsePictures(t *testing.T) {
 		}
 	}
 }
+
+// Picture data past the first kilobyte stays unread in every ID3v2 version,
+// including ID3v2.4 frames whose syncsafe and plain sizes differ.
+func TestSparseSkipsPictureData(t *testing.T) {
+	big := bytes.Repeat([]byte{0xAB}, 50000)
+	apic := append(append([]byte{0}, "image/jpeg\x00\x03front\x00"...), big...)
+	for name, tag := range map[string][]byte{
+		"v2.3": v23Tag(frame23("TIT2", text("Three")), frame23("APIC", apic)),
+		"v2.4": v24Appended(frame24("TIT2", text("Four")), frame24("APIC", apic)),
+	} {
+		at := func(o, n int64) ([]byte, error) { return tag[o : o+n], nil }
+		got, err := sparseID3(at, 0, int64(len(tag)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if read := len(got) - bytes.Count(got, []byte{0}); read > 4096 {
+			t.Errorf("%s: %d nonzero bytes read, want the picture skipped", name, read)
+		}
+	}
+}
