@@ -372,11 +372,11 @@ Id3 :: [].{
 		track = Bytes.byte(b, 126).to_u64()
 		genre_number = Bytes.byte(b, 127).to_u64()
 		genre = if (genre_number == 255) "" else Names.genre(genre_number) ?? ""
-		field = |id, value| { id, size: 0, flags: [], warnings: [], fixed: [], body: Field(value) }
+		plain = |id, value| { id, size: 0, flags: [], warnings: [], fixed: [], body: Field(value) }
 		frames =
-			[field("title", title), field("artist", artist), field("album", album), field("year", year), field("comment", comment)]
-				.concat(if (v11) [field("track", track.to_str())] else [])
-				.append(field("genre", if (genre_number == 255) "" else "${genre_number.to_str()} ${if (genre == "") "Unknown" else genre}"))
+			[Id3.v1_frame("title", title), Id3.v1_frame("artist", artist), Id3.v1_frame("album", album), Id3.v1_frame("year", year), Id3.v1_frame("comment", comment)]
+				.concat(if (v11) [plain("track", track.to_str())] else [])
+				.append(plain("genre", if (genre_number == 255) "" else "${genre_number.to_str()} ${if (genre == "") "Unknown" else genre}"))
 		{
 			kind: Id3v1({ track: v11 }),
 			size: b.len(),
@@ -385,11 +385,11 @@ Id3 :: [].{
 			frames,
 			clean: {
 				..Model.empty_clean,
-				title: Model.text(title),
-				artist: Model.text(artist),
-				album: Model.text(album),
-				date: Model.date_from(Model.text(year)),
-				comment: Model.text(comment),
+				title: Id3.v1_field(title),
+				artist: Id3.v1_field(artist),
+				album: Id3.v1_field(album),
+				date: Model.date_from(Model.text(year.text)),
+				comment: Id3.v1_field(comment),
 				track: if (v11) Model.position_of(Known(track), Missing) else Missing,
 				genres: if (genre == "") [] else [genre],
 			},
@@ -413,36 +413,106 @@ Id3 :: [].{
 		genre = Id3.v1_text(b, 185, 30)
 		start = Id3.v1_text(b, 215, 6)
 		end = Id3.v1_text(b, 221, 6)
-		field = |id, value| { id, size: 0, flags: [], warnings: [], fixed: [], body: Field(value) }
+		plain = |id, value| { id, size: 0, flags: [], warnings: [], fixed: [], body: Field(value) }
 		{
 			kind: EnhancedTag,
 			size: b.len(),
 			flags: [],
 			warnings: if (b.len() < 227) ["Enhanced TAG is ${b.len().to_str()} bytes, not 227"] else [],
 			frames: [
-				field("title", title),
-				field("artist", artist),
-				field("album", album),
-				field("speed", speed),
-				field("genre", genre),
-				field("start", start),
-				field("end", end),
+				Id3.v1_frame("title", title),
+				Id3.v1_frame("artist", artist),
+				Id3.v1_frame("album", album),
+				plain("speed", speed),
+				Id3.v1_frame("genre", genre),
+				Id3.v1_frame("start", start),
+				Id3.v1_frame("end", end),
 			],
 			clean: {
 				..Model.empty_clean,
-				title: Model.text(title),
-				artist: Model.text(artist),
-				album: Model.text(album),
-				genres: if (genre == "") [] else [genre],
+				title: Id3.v1_field(title),
+				artist: Id3.v1_field(artist),
+				album: Id3.v1_field(album),
+				genres: if (genre.text == "") [] else [genre.text],
 			},
 		}
 	}
 
-	## Latin-1 text from a fixed field, cut at the first NUL, trailing spaces dropped.
-	v1_text : List(U8), U64, U64 -> Str
+	## Text from a fixed field, cut at the first NUL, trailing spaces dropped.
+	## The format says Latin-1; text a tagger wrote as UTF-8 or Windows-1252 is
+	## repaired as in ID3v2. A field cut at its fixed width can end partway
+	## through a UTF-8 character, which would make the rest look like
+	## Windows-1252, so a cut-off character at the end is dropped first.
+	v1_text : List(U8), U64, U64 -> { text : Str, repair : Model.Opt(Model.Repair) }
 	v1_text = |b, start, len| {
-		field = b.sublist({ start, len })
-		Bytes.latin1(field.keep_until(|x| x == 0)).trim_end()
+		field = b.sublist({ start, len }).keep_until(|x| x == 0)
+		# Only a field that fills its width can have been cut.
+		whole = if (field.len() == len) Id3.whole_utf8(field) else field
+		checked = Id3.decode_checked(whole, 0, 3)
+		raw = Bytes.latin1(Id3.without_trailing_spaces(field))
+		{
+			text: checked.text.trim_end(),
+			repair: match (checked.repair, whole.len() < field.len()) {
+				(Known(r), _) => Known({ ..r, raw })
+				(Missing, True) => Known({ raw, how: Utf8AsLatin1 })
+				(Missing, False) => Missing
+			},
+		}
+	}
+
+	## The bytes without a UTF-8 character cut off at the end, when that is
+	## all that keeps them from being valid UTF-8; otherwise the bytes as they are.
+	whole_utf8 : List(U8) -> List(U8)
+	whole_utf8 = |b| {
+		if Str.from_utf8(b).is_ok() return b
+		# A cut-off character is a lead byte followed only by continuation bytes,
+		# fewer than the lead byte announces. A lone lead byte at the end is also
+		# a Latin-1 letter (à is 0xE0), so it counts only when the rest already
+		# holds UTF-8 beyond ASCII.
+		cut = |k| {
+			tail = b.take_last(k)
+			needed = match tail.first() ?? 0 {
+				x if x >= 0xF0 and x < 0xF8 => 4
+				x if x >= 0xE0 => 3
+				x if x >= 0xC0 => 2
+				_ => 0
+			}
+			k < needed and tail.drop_first(1).all(|x| x >= 0x80 and x < 0xC0) and (k > 1 or b.drop_last(1).any(|x| x >= 0x80))
+		}
+		match [1, 2, 3].find_first(|k| k <= b.len() and cut(k)) {
+			Ok(k) if Str.from_utf8(b.drop_last(k)).is_ok() => b.drop_last(k)
+			_ => b
+		}
+	}
+
+	## The bytes without trailing spaces. Trimming the decoded text instead would
+	## also take U+0085, which is how Latin-1 reads a Windows-1252 ellipsis.
+	without_trailing_spaces : List(U8) -> List(U8)
+	without_trailing_spaces = |b| match b.find_last_index(|x| x != ' ') {
+		Ok(last) => b.take_first(last + 1)
+		Err(_) => []
+	}
+
+	## A frame for one fixed text field, with its repair.
+	v1_frame : Str, { text : Str, repair : Model.Opt(Model.Repair) } -> Model.Frame
+	v1_frame = |id, t| {
+		id,
+		size: 0,
+		flags: [],
+		warnings: [],
+		fixed: match t.repair {
+			Known(r) => [r]
+			Missing => []
+		},
+		body: Field(t.text),
+	}
+
+	## The clean value of one fixed text field: missing when empty, fixed when
+	## repaired.
+	v1_field : { text : Str, repair : Model.Opt(Model.Repair) } -> Model.Field(Str)
+	v1_field = |t| match (Model.text(t.text), t.repair) {
+		(Known(value), Known(r)) => Fixed({ value, raw: r.raw, how: r.how })
+		(f, _) => f
 	}
 
 	# The clean record
@@ -958,4 +1028,47 @@ expect {
 		and Model.total_of(new.clean.movement) == Known(2)
 		and old.clean.grouping == Known("Late Night")
 		and old.clean.work == Missing
+}
+
+# ID3v1 text a tagger wrote as UTF-8 or Windows-1252 is repaired, the raw kept.
+expect {
+	pad = |bytes, n| bytes.concat(List.repeat(0, Bytes.sat_sub(n, bytes.len()))).take_first(n)
+	v1 = |title, artist| "TAG".to_utf8().concat(pad(title, 30)).concat(pad(artist, 30)).concat(List.repeat(0, 30 + 4 + 30)).append(255)
+	t = Id3.read(v1("Dub".to_utf8(), "Sundf\u(f8)r".to_utf8()))
+	t.clean.artist == Fixed({ value: "Sundf\u(f8)r", raw: "Sundf\u(c3)\u(b8)r", how: Utf8AsLatin1 })
+		and t.clean.title == Known("Dub")
+}
+
+# A UTF-8 character cut off at the field's width is dropped, not read as
+# Windows-1252, and the field counts as repaired: a whole ’ (E2 80 99) then
+# the first byte of a two-byte character; and a field whose only high bytes
+# are a cut-off character.
+expect {
+	v1 = |title| Id3.read("TAG".to_utf8().concat(title).concat(List.repeat(0, 30 + 30 + 4 + 30)).append(255))
+	whole_then_cut = v1(List.repeat('a', 26).concat([0xE2, 0x80, 0x99, 0xC3]))
+	only_cut = v1(List.repeat('a', 28).concat([0xE2, 0x80]))
+	value_of = |f| match f {
+		Fixed({ how: Utf8AsLatin1, value, .. }) => value
+		_ => "not repaired as UTF-8"
+	}
+	value_of(whole_then_cut.clean.title) == Str.concat(Str.repeat("a", 26), "\u(2019)")
+		and value_of(only_cut.clean.title) == Str.repeat("a", 28)
+}
+
+# A Windows-1252 ellipsis in ID3v1.
+expect {
+	title = "Moi".to_utf8().append(0x85)
+	t = Id3.read("TAG".to_utf8().concat(title).concat(List.repeat(0, 26 + 30 + 30 + 4 + 30)).append(255))
+	t.clean.title == Fixed({ value: "Moi\u(2026)", raw: "Moi\u(85)", how: Windows1252AsLatin1 })
+}
+
+# Plain Latin-1 text keeps every character: "F\u(ea)te" ends in bytes that
+# aren't a cut-off UTF-8 character, a short "l\u(e0)" can't have been cut, and
+# a full field ending in "\u(e0)" with no UTF-8 before it is Latin-1.
+expect {
+	v1 = |title| Id3.read("TAG".to_utf8().concat(title).concat(List.repeat(0, 30 + 30 + 4 + 30)).append(255))
+	pad = |bytes| bytes.concat(List.repeat(0, 30 - bytes.len()))
+	v1(pad([0x46, 0xEA, 0x74, 0x65])).clean.title == Known("F\u(ea)te")
+		and v1(pad([0x6C, 0xE0])).clean.title == Known("l\u(e0)")
+		and v1(List.repeat('a', 29).append(0xE0)).clean.title == Known(Str.concat(Str.repeat("a", 29), "\u(e0)"))
 }
