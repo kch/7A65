@@ -3,6 +3,8 @@ package regions
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -127,7 +129,7 @@ func TestMidTagsDontOverlap(t *testing.T) {
 	}
 	// A region found before, which a tag starting just ahead of it would run
 	// into.
-	end := Region{int64(len(file) - 600), file[len(file)-600:]}
+	end := Region{Offset: int64(len(file) - 600), Bytes: file[len(file)-600:]}
 	header(len(file)-800, 400)
 	got, err := MidTags(bytes.NewReader(file), int64(len(file)), []Region{end})
 	if err != nil {
@@ -139,5 +141,62 @@ func TestMidTagsDontOverlap(t *testing.T) {
 			offs = append(offs, r.Offset)
 		}
 		t.Errorf("tags at %v, want one at %d", offs, outer)
+	}
+}
+
+// box is an MP4 box of the given kind around body.
+func box(kind string, body ...[]byte) []byte {
+	b := bytes.Join(body, nil)
+	return append(binary.BigEndian.AppendUint32(nil, uint32(8+len(b))), append([]byte(kind), b...)...)
+}
+
+// Each region names the kind of tag it holds, and covers the tag's bytes.
+func TestKinds(t *testing.T) {
+	audio := bytes.Repeat([]byte{0xFF, 0xFB, 0x90, 0x00}, 100)
+	apeFooter := make([]byte, 32)
+	copy(apeFooter, "APETAGEX")
+	binary.LittleEndian.PutUint32(apeFooter[8:], 2000)
+	binary.LittleEndian.PutUint32(apeFooter[12:], 32)
+	lyrics := "LYRICSBEGIN" + "IND0000210"
+	lyrics2 := lyrics + fmt.Sprintf("%06d", len(lyrics)) + "LYRICS200"
+	lyrics1 := "LYRICSBEGIN" + "some words" + "LYRICSEND"
+	v1 := append([]byte("TAG"), make([]byte, 125)...)
+	enhanced := append([]byte("TAG+"), make([]byte, 223)...)
+	streaminfo := append([]byte{0x80, 0, 0, 34}, make([]byte, 34)...)
+	cases := []struct {
+		name  string
+		parts [][]byte
+		kinds []Kind
+	}{
+		{"mp3", [][]byte{v23Tag(frame23("TIT2", text("A"))), audio, apeFooter, []byte(lyrics2), v24Appended(frame24("TIT2", text("B"))), enhanced, v1},
+			[]Kind{ID3v2, 0, APE, Lyrics3v2, ID3v2, EnhancedTAG, ID3v1}},
+		{"lyrics3v1", [][]byte{audio, []byte(lyrics1), v1}, []Kind{0, Lyrics3v1, ID3v1}},
+		{"flac", [][]byte{append([]byte("fLaC"), streaminfo...), audio}, []Kind{FLAC, 0}},
+		{"mp4", [][]byte{box("ftyp", []byte("M4A \x00\x00\x00\x00")), box("moov", box("mvhd", make([]byte, 100))), box("mdat", audio)}, []Kind{0, MP4, 0}},
+	}
+	for _, c := range cases {
+		file := bytes.Join(c.parts, nil)
+		got, _, err := Find(bytes.NewReader(file), int64(len(file)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want []Region
+		var off int64
+		for i, p := range c.parts {
+			if c.kinds[i] != 0 {
+				want = append(want, Region{off, p, c.kinds[i]})
+			}
+			off += int64(len(p))
+		}
+		show := func(rs []Region) string {
+			var b strings.Builder
+			for _, r := range rs {
+				fmt.Fprintf(&b, "%s %d-%d; ", r.Kind, r.Offset, r.End())
+			}
+			return b.String()
+		}
+		if show(got) != show(want) {
+			t.Errorf("%s: got %s\nwant %s", c.name, show(got), show(want))
+		}
 	}
 }

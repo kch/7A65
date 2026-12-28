@@ -117,7 +117,8 @@ unsigned arithmetic uses `Bytes.sat_sub` where it could go below zero.
 The package `regions` (`regions/regions.go`, import path
 `github.com/kch/7A65/regions`), plain Go with no Roc in it, so other tools
 can import it. It only reads; it never prints or exits. `Find` gives the
-regions and notes, `MidTags` the tags in the middle.
+regions and notes, `MidTags` the tags in the middle. Each `Region` has its
+offset, its bytes and its `Kind` (ID3v2, APE, FLAC metadata, MP4 moov...).
 
 `Find` looks for, in order: stacked ID3v2 tags at the start (and one more
 after a gap of up to 4 KB), an APE header or FLAC metadata or an MP4 `moov`

@@ -18,6 +18,50 @@ import (
 type Region struct {
 	Offset int64
 	Bytes  []byte
+	Kind   Kind
+}
+
+// End is the offset just past the region.
+func (r Region) End() int64 { return r.Offset + int64(len(r.Bytes)) }
+
+// Kind is the format of the tag a region holds.
+type Kind int
+
+// The kinds of region. An ID3v2 region is a tag found at the start, after
+// a gap, appended at the end or in the middle; which one follows from its
+// offset and from MidTags.
+const (
+	ID3v2       Kind = iota + 1
+	ID3v1            // the 128-byte tag at the end
+	EnhancedTAG      // the 227-byte "TAG+" tag before an ID3v1 tag
+	APE              // APEv1 or APEv2, with its header when it has one
+	Lyrics3v1
+	Lyrics3v2
+	FLAC // "fLaC" and every metadata block after it
+	MP4  // the moov box, sample tables included
+)
+
+// String is the kind's name.
+func (k Kind) String() string {
+	switch k {
+	case ID3v2:
+		return "ID3v2"
+	case ID3v1:
+		return "ID3v1"
+	case EnhancedTAG:
+		return "Enhanced TAG"
+	case APE:
+		return "APE"
+	case Lyrics3v1:
+		return "Lyrics3v1"
+	case Lyrics3v2:
+		return "Lyrics3v2"
+	case FLAC:
+		return "FLAC metadata"
+	case MP4:
+		return "MP4 moov"
+	}
+	return fmt.Sprintf("Kind(%d)", int(k))
 }
 
 // maxStacked bounds how many ID3v2 tags in a row are read from the start of
@@ -149,7 +193,7 @@ func FindWith(f io.ReaderAt, size int64, skipPictures bool) (regions []Region, n
 		if err != nil {
 			return nil, nil, err
 		}
-		regions = append(regions, Region{off, b})
+		regions = append(regions, Region{off, b, ID3v2})
 		off += n
 		if i+1 < maxStacked && len(regions) > 0 {
 			if gap, err := gapToTag(at, off, size); err != nil {
@@ -181,7 +225,7 @@ func FindWith(f io.ReaderAt, size int64, skipPictures bool) (regions []Region, n
 			if err != nil {
 				return nil, nil, err
 			}
-			regions = append(regions, Region{off, b})
+			regions = append(regions, Region{off, b, APE})
 			off += n
 		}
 	}
@@ -202,7 +246,7 @@ func FindWith(f io.ReaderAt, size int64, skipPictures bool) (regions []Region, n
 			if err != nil {
 				return nil, nil, err
 			}
-			regions = append(regions, Region{off, b})
+			regions = append(regions, Region{off, b, FLAC})
 			off += n
 		}
 	}
@@ -211,13 +255,13 @@ func FindWith(f io.ReaderAt, size int64, skipPictures bool) (regions []Region, n
 	end := size
 	var tail []Region // last in the file first
 
-	// take adds the bytes from start to end as a region.
-	take := func(start int64) (bool, error) {
+	// take adds the bytes from start to end as a region of the given kind.
+	take := func(start int64, kind Kind) (bool, error) {
 		b, err := at(start, end-start)
 		if err != nil {
 			return false, err
 		}
-		tail = append(tail, Region{start, b})
+		tail = append(tail, Region{start, b, kind})
 		end = start
 		return true, nil
 	}
@@ -248,13 +292,13 @@ func FindWith(f io.ReaderAt, size int64, skipPictures bool) (regions []Region, n
 		if inAPE, err := starts(end-id3v1Size-3, "APETAGEX"); inAPE || err != nil {
 			return false, err
 		}
-		if ok, err := take(end - id3v1Size); !ok {
+		if ok, err := take(end-id3v1Size, ID3v1); !ok {
 			return false, err
 		}
 		if e, err := last(enhancedSize); e == nil || string(e[:4]) != "TAG+" {
 			return true, err
 		}
-		return take(end - enhancedSize)
+		return take(end-enhancedSize, EnhancedTAG)
 	}
 	lyrics3v2 := func() (bool, error) {
 		b, err := last(int64(lyrics3Footer))
@@ -270,7 +314,7 @@ func FindWith(f io.ReaderAt, size int64, skipPictures bool) (regions []Region, n
 		if ok, err := starts(start, "LYRICSBEGIN"); !ok {
 			return false, err
 		}
-		return take(start)
+		return take(start, Lyrics3v2)
 	}
 	lyrics3v1 := func() (bool, error) {
 		if b, err := last(int64(len("LYRICSEND"))); b == nil || string(b) != "LYRICSEND" {
@@ -285,7 +329,7 @@ func FindWith(f io.ReaderAt, size int64, skipPictures bool) (regions []Region, n
 		if i < 0 {
 			return false, nil
 		}
-		return take(end - n + int64(i))
+		return take(end-n+int64(i), Lyrics3v1)
 	}
 	ape := func() (bool, error) {
 		b, err := last(apeBlock)
@@ -317,7 +361,7 @@ func FindWith(f io.ReaderAt, size int64, skipPictures bool) (regions []Region, n
 				start -= apeBlock
 			}
 		}
-		return take(start)
+		return take(start, APE)
 	}
 	appended := func() (bool, error) {
 		b, err := last(id3Header)
@@ -328,7 +372,7 @@ func FindWith(f io.ReaderAt, size int64, skipPictures bool) (regions []Region, n
 		if ok, err := starts(start, "ID3"); !ok {
 			return false, err
 		}
-		return take(start)
+		return take(start, ID3v2)
 	}
 
 	// ID3v1 is looked for first, and once more behind an APE or Lyrics3 tag
@@ -363,7 +407,7 @@ func FindWith(f io.ReaderAt, size int64, skipPictures bool) (regions []Region, n
 		if err != nil {
 			return nil, nil, err
 		}
-		tail = append(tail, Region{start, b})
+		tail = append(tail, Region{start, b, ID3v2})
 		end = start
 	}
 	// A tag after a gap that ends where the end tags begin was appended at
@@ -516,7 +560,7 @@ func findMoov(at func(int64, int64) ([]byte, error), start, size, tailAt int64) 
 				if err != nil {
 					return nil, false, nil, err
 				}
-				moov = &Region{off, b}
+				moov = &Region{off, b, MP4}
 			}
 		}
 		off += n
@@ -633,7 +677,7 @@ func MidTags(f io.ReaderAt, size int64, found []Region) ([]Region, error) {
 			if _, err := f.ReadAt(tag, off); err != nil && err != io.EOF {
 				return nil, err
 			}
-			out = append(out, Region{off, tag})
+			out = append(out, Region{off, tag, ID3v2})
 			next = off + length
 			i = int(next-base) - 1
 		}
