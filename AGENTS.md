@@ -80,6 +80,11 @@ Two ideas shape the code, in Roc and in Go alike:
   or `Flac.audio` by its magic, and writes the `audio` JSON.
 - `JsonOut.roc` escapes and assembles JSON; `Names.roc` holds the genre,
   picture type and ID3v2.2 frame ID tables.
+- `Checks.roc`: invariants of the fixed tables and layouts (bit rates,
+  flag bits, field offsets, name tables) as top-level constants. Roc
+  evaluates those at compile time, and a `crash` in one is a compile
+  error, so a table that breaks one doesn't build. Nothing imports it;
+  `build.sh` checks it on its own. A new fixed table gets its checks here.
 
 Every parser turns damage into a warning on the frame or tag and carries on.
 A parser must never crash on any input: every read is bounds-checked, and

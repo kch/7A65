@@ -16,6 +16,9 @@ case "${1:-}" in
   *) echo "usage: ./build.sh [release]" >&2; exit 64 ;;
 esac
 roc check app.roc
+# Checks.roc holds compile-time checks of the fixed tables; nothing imports
+# it, so it is checked on its own.
+roc check Checks.roc
 roc test Bytes.roc
 roc test Model.roc
 roc test Id3.roc
