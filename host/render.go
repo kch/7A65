@@ -68,6 +68,9 @@ func renderTag(w io.Writer, p palette, t Tag) {
 	for _, r := range c.Invalid {
 		fmt.Fprintf(w, "    %s%-12s%s %s%s%s %s(%s)%s\n", p.dim, r.Field, p.reset, p.red, clean(r.Raw), p.reset, p.dim, invalidNote(r.Field), p.reset)
 	}
+	for _, f := range c.Fixed {
+		fmt.Fprintf(w, "    %s%-12s %s, read as %q%s\n", p.dim, "fixed", f.How, clean(f.Raw), p.reset)
+	}
 	field("genre", strings.Join(c.Genres, ", "))
 	field("comment", str(c.Comment))
 	field("bpm", str(c.BPM))
@@ -270,6 +273,13 @@ func renderBrief(w io.Writer, r FileResult, color bool, mode coverMode, terminal
 				label = r.Field
 			}
 			add(fmt.Sprintf("%s%-13s%s %s%s%s %s(%s)%s", p.dim, label, p.reset, p.red, clean(r.Raw), p.reset, p.dim, invalidNote(r.Field), p.reset), 14)
+		}
+		if len(c.Fixed) > 0 {
+			var names []string
+			for _, f := range c.Fixed {
+				names = append(names, f.Field+": "+f.How)
+			}
+			add(fmt.Sprintf("%s%-13s %s%s", p.dim, "Repaired", strings.Join(names, ", "), p.reset), 14)
 		}
 		if c.Year != nil {
 			field("Year", strconv.FormatUint(*c.Year, 10), "")

@@ -42,6 +42,40 @@ Bytes :: [].{
 		else
 			out.append(U8.bitwise_or(0xC0, U8.shr_zf_wrap(x, 6))).append(U8.bitwise_or(0x80, U8.bitwise_and(x, 0x3F)))
 
+	## Windows-1252 bytes as text: Latin-1, except 0x80 to 0x9F, which hold
+	## curly quotes, dashes, the euro sign and so on. The five codes the table
+	## leaves unassigned read as Latin-1.
+	windows1252 : List(U8) -> Str
+	windows1252 = |b| {
+		table = [0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8D, 0x017D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178]
+		Str.from_utf8_lossy(b.join_map(|x| Bytes.utf8_of(if (x >= 0x80 and x <= 0x9F) table.get((x - 0x80).to_u64()) ?? x.to_u32() else x.to_u32())))
+	}
+
+	## The UTF-8 bytes of one code point below 0x10000.
+	utf8_of : U32 -> List(U8)
+	utf8_of = |cp| {
+		if cp < 0x80 return [cp.to_u8_wrap()]
+		if cp < 0x800 return [(0xC0 + cp // 64).to_u8_wrap(), (0x80 + cp % 64).to_u8_wrap()]
+		[(0xE0 + cp // 4096).to_u8_wrap(), (0x80 + (cp // 64) % 64).to_u8_wrap(), (0x80 + cp % 64).to_u8_wrap()]
+	}
+
+	## The Latin-1 bytes of a text whose every character is below 0x100,
+	## undoing a Latin-1 reading; Err when a character is above that.
+	latin1_bytes : Str -> Try(List(U8), [NotLatin1])
+	latin1_bytes = |s|
+		s.to_utf8()
+			.fold_try(
+				{ out: [], lead: Missing },
+				|state, x| match (state.lead, x) {
+					(Missing, _) if x < 0x80 => Ok({ ..state, out: state.out.append(x) })
+					(Missing, 0xC2) | (Missing, 0xC3) => Ok({ ..state, lead: Known(x) })
+					(Known(lead), _) if x >= 0x80 and x < 0xC0 => Ok({ out: state.out.append((lead - 0xC0) * 64 + (x - 0x80)), lead: Missing })
+					_ => Err(NotLatin1)
+				},
+			)
+			.map_ok(|state| state.out)
+
+
 	## UTF-8 bytes as text, with whether they were valid; invalid bytes read
 	## as replacement characters.
 	utf8 : List(U8) -> { text : Str, ok : Bool }
@@ -72,3 +106,6 @@ expect Bytes.byte([1], 5) == 0
 expect Bytes.sat_sub(2, 5) == 0
 expect Bytes.latin1([0x63, 0x61, 0x66, 0xE9]) == "caf\u(e9)"
 expect Bytes.hex([0, 255, 16]) == "00 ff 10"
+expect Bytes.windows1252([0x93, 0x41, 0x94, 0x80]) == "\u(201C)A\u(201D)\u(20AC)"
+expect Bytes.latin1_bytes("caf\u(e9)") == Ok([0x63, 0x61, 0x66, 0xE9])
+expect Bytes.latin1_bytes("\u(201C)").is_err()

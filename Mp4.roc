@@ -268,7 +268,7 @@ Mp4 :: [].{
 	frames_of : Item -> List(Model.Frame)
 	frames_of = |item| {
 		flags = item.types.map(Mp4.type_name)
-		frame = |body| { id: item.id, size: item.size, flags, warnings: item.warnings, body }
+		frame = |body| { id: item.id, size: item.size, flags, warnings: item.warnings, fixed: [], body }
 		texts = item.values.map(|v| Mp4.value_text(item.id, v))
 		joined = Str.join_with(texts, "; ")
 		if item.id == "covr" and !item.values.is_empty() {
@@ -559,7 +559,7 @@ expect {
 		and bodies.get(2) == Ok(Picture({ mime: "image/png", kind: 3, desc: "", size: 5, data: [0x89, 0x50, 0x4E, 0x47, 9] }))
 		and bodies.get(3) == Ok(UserText({ desc: "com.apple.iTunes:initialkey", values: ["Am"] }))
 		and t.clean.key == Model.key_from(Known("Am"))
-		and (t.frames.get(2) ?? { id: "", size: 0, flags: [], warnings: [], body: Unknown({ preview: "" }) }).flags == ["png"]
+		and (t.frames.get(2) ?? { id: "", size: 0, flags: [], warnings: [], fixed: [], body: Unknown({ preview: "" }) }).flags == ["png"]
 }
 
 # QuickTime-style meta, with no version and flags before hdlr.

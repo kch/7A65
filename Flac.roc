@@ -67,7 +67,7 @@ Flac :: [].{
 	block_frames : Block -> List(Model.Frame)
 	block_frames = |b| {
 		short = Model.texts_if([(b.len > b.room, "block says ${b.len.to_str()} bytes, ${b.room.to_str()} left in the metadata")])
-		frame = |warnings, body| { id: Flac.block_name(b.kind), size: b.len, flags: [], warnings: short.concat(warnings), body }
+		frame = |warnings, body| { id: Flac.block_name(b.kind), size: b.len, flags: [], warnings: short.concat(warnings), fixed: [], body }
 		match b.kind {
 			0 => {
 				info = Flac.read_streaminfo(b.data)
@@ -168,7 +168,7 @@ Flac :: [].{
 		{
 			key: upper,
 			value: if (picture) "" else value.text.trim(),
-			frame: { id: key.text, size: len, flags: [], warnings: cut.concat(split.warnings).concat(bad), body },
+			frame: { id: key.text, size: len, flags: [], warnings: cut.concat(split.warnings).concat(bad), fixed: [], body },
 		}
 	}
 

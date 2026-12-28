@@ -96,7 +96,8 @@ Tags :: [].{
 			("flags", JsonOut.strs(f.flags)),
 			("warnings", JsonOut.strs(f.warnings)),
 		]
-		JsonOut.obj(base.concat(Tags.body_pairs(f.body)))
+		repairs = if (f.fixed.is_empty()) [] else [("fixed", JsonOut.arr(f.fixed.map(|r| JsonOut.obj([("raw", JsonOut.str(r.raw)), ("how", JsonOut.str(Model.fix_name(r.how)))]))))]
+		JsonOut.obj(base.concat(repairs).concat(Tags.body_pairs(f.body)))
 	}
 
 	body_pairs : Model.Body -> List((Str, Str))
@@ -150,10 +151,10 @@ Tags :: [].{
 			Known(v) => [(key, JsonOut.num(v))]
 			Missing => []
 		}
-		pairs = s("title", c.title)
-			.concat(s("artist", c.artist))
-			.concat(s("album", c.album))
-			.concat(s("album_artist", c.album_artist))
+		pairs = s("title", Model.usable(c.title))
+			.concat(s("artist", Model.usable(c.artist)))
+			.concat(s("album", Model.usable(c.album)))
+			.concat(s("album_artist", Model.usable(c.album_artist)))
 			.concat(n("track", Model.number_of(c.track)))
 			.concat(n("track_total", Model.total_of(c.track)))
 			.concat(n("disc", Model.number_of(c.disc)))
@@ -161,7 +162,7 @@ Tags :: [].{
 			.concat(s("date", Model.date_text(c)))
 			.concat(n("year", Model.clean_year(c)))
 			.concat(if (c.genres.is_empty()) [] else [("genres", JsonOut.strs(c.genres))])
-			.concat(s("comment", c.comment))
+			.concat(s("comment", Model.usable(c.comment)))
 			.concat(s("bpm", Model.usable(c.bpm) |> Tags.map_opt(Model.tempo_text)))
 			.concat(s("key", Model.usable(c.key) |> Tags.map_opt(Model.MusicalKey.name)))
 			.concat(s("camelot", Model.usable(c.key) |> Tags.map_opt(Model.MusicalKey.camelot)))
@@ -185,11 +186,11 @@ Tags :: [].{
 					Missing => []
 				},
 			)
-			.concat(s("composer", c.composer))
-			.concat(s("grouping", c.grouping))
+			.concat(s("composer", Model.usable(c.composer)))
+			.concat(s("grouping", Model.usable(c.grouping)))
 			.concat(if (c.pictures == 0) [] else [("pictures", JsonOut.num(c.pictures))])
 			.concat(if (c.lyrics) [("lyrics", JsonOut.bool(True))] else [])
-		verdicts = [("date", Tags.judged(c.date)), ("track", Tags.judged(c.track)), ("disc", Tags.judged(c.disc)), ("bpm", Tags.judged(c.bpm)), ("key", Tags.judged(c.key)), ("energy", Tags.judged(c.energy))]
+		verdicts = [("date", Tags.judged(c.date)), ("track", Tags.judged(c.track)), ("disc", Tags.judged(c.disc)), ("bpm", Tags.judged(c.bpm)), ("key", Tags.judged(c.key)), ("energy", Tags.judged(c.energy)), ("title", Tags.judged(c.title)), ("artist", Tags.judged(c.artist)), ("album", Tags.judged(c.album)), ("album_artist", Tags.judged(c.album_artist)), ("composer", Tags.judged(c.composer)), ("grouping", Tags.judged(c.grouping))]
 		fixed = verdicts.keep_oks(|(name, j)| match j { Repaired(raw, how) => Ok(JsonOut.obj([("field", JsonOut.str(name)), ("raw", JsonOut.str(raw)), ("how", JsonOut.str(how))])), _ => Err(None) })
 		invalid = verdicts.keep_oks(|(name, j)| match j { Unusable(raw) => Ok(JsonOut.obj([("field", JsonOut.str(name)), ("raw", JsonOut.str(raw))])), _ => Err(None) })
 		JsonOut.obj(
@@ -207,7 +208,7 @@ expect {
 			.concat(frame("PIC", [0].concat("JPG".to_utf8()).concat([3, 0, 9, 9])))
 	tag = [0x49, 0x44, 0x33, 2, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames)
 	t = Tags.read(tag)
-	pic = (t.frames.get(2) ?? { id: "", size: 0, flags: [], warnings: [], body: Encrypted })
+	pic = (t.frames.get(2) ?? { id: "", size: 0, flags: [], warnings: [], fixed: [], body: Encrypted })
 	t.kind == Id3v2({ major: 2, revision: 0 })
 		and t.clean.title == Known("Old Title")
 		and t.clean.artist == Known("Old Artist")

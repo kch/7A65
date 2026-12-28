@@ -29,7 +29,7 @@ func frame24(id string, body []byte) []byte {
 	return append(append(append([]byte(id), ss(len(body))...), 0, 0), body...)
 }
 
-func text(s string) []byte { return append([]byte{3}, s...) }
+func text(s string) []byte { return append([]byte{0}, s...) }
 
 func v23Tag(frames ...[]byte) []byte {
 	body := bytes.Join(frames, nil)

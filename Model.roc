@@ -62,7 +62,11 @@ Model :: [].{
 
 	## One frame of an ID3v2 tag, or one field of a fixed-layout tag. A frame
 	## that could not be read keeps its ID and size, with warnings saying why.
-	Frame : { id : Str, size : U64, flags : List(Str), warnings : List(Str), body : Body }
+	Frame : { id : Str, size : U64, flags : List(Str), warnings : List(Str), fixed : List(Repair), body : Body }
+
+	## A repair made while reading a value: the text as the tag declared it,
+	## and how it was fixed.
+	Repair : { raw : Str, how : Fix }
 
 	## A comment or lyrics: language, description, text.
 	Note : { lang : Str, desc : Str, text : Str }
@@ -229,6 +233,13 @@ Model :: [].{
 	## for repeats stays cheap.
 	distinct : List(Str) -> List(Str)
 	distinct = |values| values.fold([], |seen, v| if (seen.len() >= Model.max_values or seen.contains(v)) seen else seen.append(v))
+
+	## An optional value as a field: Known or Missing.
+	field_of : Opt(a) -> Field(a)
+	field_of = |o| match o {
+		Known(v) => Known(v)
+		Missing => Missing
+	}
 
 	## A field's usable value: Known, or the value a fix produced.
 	usable : Field(a) -> Opt(a)
@@ -433,15 +444,15 @@ Model :: [].{
 	## year and the star count are derived (from the date and the rating), so
 	## they can never disagree with what they come from.
 	Clean : {
-		title : Opt(Str),
-		artist : Opt(Str),
-		album : Opt(Str),
-		album_artist : Opt(Str),
+		title : Field(Str),
+		artist : Field(Str),
+		album : Field(Str),
+		album_artist : Field(Str),
 		track : Field(Position),
 		disc : Field(Position),
 		date : Field(Date),
 		genres : List(Str),
-		comment : Opt(Str),
+		comment : Field(Str),
 		bpm : Field(U64),
 		key : Field(MusicalKey),
 		energy : Field(U8),
@@ -449,8 +460,8 @@ Model :: [].{
 		dj_data : List(Str),
 		compilation : Opt(Bool),
 		rating : Opt(Rating),
-		composer : Opt(Str),
-		grouping : Opt(Str),
+		composer : Field(Str),
+		grouping : Field(Str),
 		pictures : U64,
 		lyrics : Bool,
 	}

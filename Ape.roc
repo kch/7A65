@@ -97,7 +97,7 @@ Ape :: [].{
 			((kind == 0 or kind == 2) and !utf8 and number != 1000, "not valid UTF-8, read as Latin-1"),
 			(kind == 3, "reserved item type, shown as binary"),
 		])
-		frame = |more_flags, body| { id: Bytes.latin1(key_bytes), size, flags: flags.concat(more_flags), warnings: notes, body }
+		frame = |more_flags, body| { id: Bytes.latin1(key_bytes), size, flags: flags.concat(more_flags), warnings: notes, fixed: [], body }
 		next = data_start + size
 		match kind {
 			0 => {

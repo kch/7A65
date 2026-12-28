@@ -91,6 +91,12 @@ type Fix struct {
 	How   string `json:"how"`
 }
 
+// Repair is how a frame's text was fixed from what the tag declared.
+type Repair struct {
+	Raw string `json:"raw"`
+	How string `json:"how"`
+}
+
 // Raw is a clean field the tag held but that isn't usable: its raw text.
 type Raw struct {
 	Field string `json:"field"`
@@ -105,6 +111,7 @@ type Frame struct {
 	Size        int64    `json:"size"`
 	Flags       []string `json:"flags"`
 	Warnings    []string `json:"warnings"`
+	Fixed       []Repair `json:"fixed"`
 	Type        string   `json:"type"`
 	Values      []string `json:"values"`
 	Desc        *string  `json:"desc"`
@@ -170,6 +177,9 @@ func (r FileResult) problems() []string {
 			for _, w := range f.Warnings {
 				out = append(out, name+" "+f.ID+": "+w)
 			}
+		}
+		for _, fix := range t.Clean.Fixed {
+			out = append(out, fmt.Sprintf("%s: %s repaired (%s)", name, fix.Field, fix.How))
 		}
 		for _, bad := range t.Clean.Invalid {
 			out = append(out, fmt.Sprintf("%s: %s %q is %s", name, bad.Field, bad.Raw, invalidNote(bad.Field)))
