@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -187,6 +188,31 @@ func TestShortOfInfoAudio(t *testing.T) {
 	run([]string{"--json", "--deep", path}, &out, &errs, false)
 	if !strings.Contains(out.String(), `"frames":300,"duration_ms":7837,"how":"counted","info_frame":{"frames":1000,"bytes":417000,"duration_ms":26122,"bytes_short":291483}}`) {
 		t.Errorf("deep JSON:\n%s", out.String())
+	}
+}
+
+// With --deep, a stretch is sent whole only when its length would be
+// estimated: a stream with an info frame that counts it is read from its
+// start.
+func TestDeepSendsWholeOnlyToWalk(t *testing.T) {
+	for name, c := range map[string]struct {
+		audio []byte
+		whole bool
+	}{
+		"counted":   {stream(100), false},
+		"uncounted": {bytes.Repeat(mpegFrame(nil), 100), true},
+		"past":      {append(mpegFrame(infoTag(10, 11*417)), bytes.Repeat(mpegFrame(nil), 300)...), true},
+	} {
+		f, err := os.Open(writeFile(t, name+".mp3", c.audio))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := regions.Span{Start: 0, End: int64(len(c.audio))}
+		p, _, err := streamPart(f, s, c.audio[:regions.HeadLen], true)
+		f.Close()
+		if err != nil || (p.stretch != nil) != c.whole {
+			t.Errorf("%s: whole %v, err %v", name, p.stretch != nil, err)
+		}
 	}
 }
 
