@@ -44,4 +44,5 @@ cd host
 # carrying its hash makes Go relink when it does.
 printf 'package main\n\nconst rocArchive = "%s"\n' "$(shasum -a 256 "../lib/$target/libapp.a" | cut -c1-16)" > roc_archive.go
 go build -o ../tags .
-go test ./...
+cd ..
+go test ./host/...
