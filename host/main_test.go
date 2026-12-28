@@ -488,3 +488,32 @@ func TestCoverBox(t *testing.T) {
 		t.Errorf("half-block cover: %d lines", len(lines))
 	}
 }
+
+// A file list on stdin: newline-separated, or NUL-separated when it holds a
+// NUL; output keeps the list's order whatever the number of workers.
+func TestStdinList(t *testing.T) {
+	var paths []string
+	for i := range 12 {
+		paths = append(paths, writeFile(t, fmt.Sprintf("f%d.mp3", i), v23Tag(frame23("TIT2", text(fmt.Sprintf("Track %d", i)))), []byte{0xFF, 0xFB, 0x90, 0}))
+	}
+	for _, sep := range []string{"\n", "\x00"} {
+		var out, errs bytes.Buffer
+		in := strings.NewReader(strings.Join(paths, sep) + sep)
+		if code := runWith([]string{"--json", "-j", "4"}, in, &out, &errs, false); code != 0 {
+			t.Fatalf("exit %d: %s", code, errs.String())
+		}
+		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+		if len(lines) != len(paths) {
+			t.Fatalf("%d results for %d paths", len(lines), len(paths))
+		}
+		for i, l := range lines {
+			var r FileResult
+			if err := json.Unmarshal([]byte(l), &r); err != nil || r.Path != paths[i] {
+				t.Errorf("result %d is %q, want %q (%v)", i, r.Path, paths[i], err)
+			}
+		}
+	}
+	if got := pathList([]byte("a\r\nb\n\n"), false); !slices.Equal(got, []string{"a", "b"}) {
+		t.Errorf("pathList: %q", got)
+	}
+}

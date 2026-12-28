@@ -4,15 +4,18 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"iter"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
-const usage = `usage: id3 [--json | --color] [--brief [--cover]] FILE...
+const usage = `usage: id3 [--json | --color] [--brief [--cover]] [-j N] [FILE...]
 
 Shows the tags in music files: title, artist, album, track, genre, cover
 and the rest, as you'd see them in iTunes, plus everything else the file
@@ -25,7 +28,12 @@ file.
   --cover   with --brief, the cover art beside the fields
   --json    JSON even on a terminal
   --color   colored text even when piped
+  -j N      read N files at once (default 8)
+  -0        file list on stdin is NUL-separated (found by itself too)
   -h        this help
+
+With no FILE, it reads the list of files from stdin, one per line or
+NUL-separated: fd -e mp3 | id3, or fd -0 -e mp3 | id3.
 
 Formats read: ID3v1 and v1.1, Enhanced TAG, ID3v2.2, 2.3 and 2.4 (stacked at
 the start, or appended at the end), APEv1 and v2, Lyrics3 v1 and v2, FLAC
@@ -33,16 +41,28 @@ metadata, and MP4 tags (m4a, mp4, m4b, m4p).
 `
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, isTerminal(os.Stdout)))
+	in := io.Reader(nil)
+	if !isTerminal(os.Stdin) {
+		in = os.Stdin
+	}
+	os.Exit(runWith(os.Args[1:], in, os.Stdout, os.Stderr, isTerminal(os.Stdout)))
 }
 
-// run is the whole command; it returns the exit status: 0 when every file
-// was read, 1 when any could not be, 2 for bad usage.
+// run is the command with no file list on stdin.
 func run(args []string, stdout, stderr io.Writer, terminal bool) int {
+	return runWith(args, nil, stdout, stderr, terminal)
+}
+
+// runWith is the whole command; it returns the exit status: 0 when every
+// file was read, 1 when any could not be, 2 for bad usage. With no FILE
+// arguments it reads paths from stdin, when stdin is given.
+func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, terminal bool) int {
 	text := terminal
-	brief, cover := false, false
+	brief, cover, nul := false, false, false
+	jobs := 8
 	var files []string
-	for i, a := range args {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		switch a {
 		case "-h", "--help":
 			fmt.Fprint(stdout, help(usage, terminal))
@@ -55,19 +75,37 @@ func run(args []string, stdout, stderr io.Writer, terminal bool) int {
 			brief = true
 		case "--cover":
 			cover = true
+		case "-0":
+			nul = true
+		case "-j", "--jobs":
+			if i+1 >= len(args) {
+				fmt.Fprintf(stderr, "id3: %s needs a number\n\n%s", a, usage)
+				return 2
+			}
+			n, err := strconv.Atoi(args[i+1])
+			if err != nil || n < 1 {
+				fmt.Fprintf(stderr, "id3: %s needs a number of 1 or more\n\n%s", a, usage)
+				return 2
+			}
+			jobs, i = n, i+1
 		case "--":
 			files = append(files, args[i+1:]...)
+			i = len(args)
 		default:
 			if len(a) > 1 && a[0] == '-' {
 				fmt.Fprintf(stderr, "id3: unknown option %s\n\n%s", a, usage)
 				return 2
 			}
 			files = append(files, a)
-			continue
 		}
-		if a == "--" {
-			break
+	}
+	if len(files) == 0 && stdin != nil {
+		listed, err := io.ReadAll(stdin)
+		if err != nil {
+			fmt.Fprintf(stderr, "id3: reading the file list: %v\n", err)
+			return 1
 		}
+		files = pathList(listed, nul)
 	}
 	if len(files) == 0 {
 		fmt.Fprint(stderr, usage)
@@ -76,8 +114,8 @@ func run(args []string, stdout, stderr io.Writer, terminal bool) int {
 	status := 0
 	enc := json.NewEncoder(stdout)
 	enc.SetEscapeHTML(false)
-	for i, path := range files {
-		r := readFileWith(path, terminal && text && brief && cover)
+	withCover := terminal && text && brief && cover
+	for i, r := range readAll(files, jobs, withCover) {
 		if r.Error != "" {
 			status = 1
 		}
@@ -96,6 +134,60 @@ func run(args []string, stdout, stderr io.Writer, terminal bool) int {
 		}
 	}
 	return status
+}
+
+// pathList splits a file list: on NUL bytes when it holds any (a path can't
+// contain one) or when nul is set, else on newlines. Empty entries are
+// dropped.
+func pathList(b []byte, nul bool) []string {
+	sep := "\n"
+	if nul || bytes.IndexByte(b, 0) >= 0 {
+		sep = "\x00"
+	}
+	var out []string
+	for _, p := range strings.Split(string(b), sep) {
+		if p = strings.TrimSuffix(p, "\r"); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// readAll reads files with up to jobs at once, so waits on the disk overlap,
+// and yields the results in the order given, each as soon as it and all
+// before it are done.
+func readAll(files []string, jobs int, cover bool) iter.Seq2[int, FileResult] {
+	return func(yield func(int, FileResult) bool) {
+		done := make([]chan FileResult, len(files))
+		for i := range done {
+			done[i] = make(chan FileResult, 1)
+		}
+		next := make(chan int)
+		stop := make(chan struct{})
+		defer close(stop)
+		for range min(jobs, len(files)) {
+			go func() {
+				for i := range next {
+					done[i] <- readFileWith(files[i], cover)
+				}
+			}()
+		}
+		go func() {
+			defer close(next)
+			for i := range files {
+				select {
+				case next <- i:
+				case <-stop:
+					return
+				}
+			}
+		}()
+		for i := range files {
+			if !yield(i, <-done[i]) {
+				return
+			}
+		}
+	}
 }
 
 // help is the usage text, colored for a terminal: the usage line's command
