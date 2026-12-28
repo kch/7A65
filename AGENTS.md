@@ -55,9 +55,9 @@ Two ideas shape the code, in Roc and in Go alike:
 
 ## Roc modules
 
-- `Model.roc`: every shared type (`Tag`, `Frame`, `Body`, `Clean`, `Field`,
-  `Fix`, `Date`, `MusicalKey`, `Rating`, `Position`) and the helpers that
-  build clean values. Read this first.
+- `Model.roc`: every shared type (`Tag`, `Frame`, `Body`, `TextValue`,
+  `TextEncoding`, `Clean`, `Field`, `Fix`, `Date`, `MusicalKey`, `Rating`,
+  `Position`) and the helpers that build clean values. Read this first.
 - `Bytes.roc`: reading numbers and text out of bytes, encodings, and the
   encoding repairs shared by every format.
 - `Tags.roc`: picks the parser by magic bytes, runs the UTF-8 repair pass for
@@ -75,6 +75,14 @@ unsigned arithmetic uses `Bytes.sat_sub` where it could go below zero.
 
 - `Field(a)`: `Missing`, `Known(a)`, `Fixed({ value, raw, how })` or
   `Invalid(raw)`. Clean text, dates, positions, tempo, key and energy use it.
+- `TextValue`: one value of a text, user-text or ID3v1 field frame, with
+  its own repair when reading it took one: the text the fix started from
+  (`stored`), the stored bytes and the `Fix`. `Model.plain` builds a value
+  that needed none. In the JSON a plain value is `{"text"}`, a repaired one
+  `{"text", "stored", "bytes", "fix"}`, with the bytes in lowercase hex.
+- `TextEncoding`: the encoding a frame of text values declares (`latin-1`,
+  `utf-16`, `utf-16be`, `utf-8` in the JSON's `encoding`). Frames that hold
+  no stored text have none.
 - `Fix` is a closed union of repair kinds. Adding one means adding its
   kebab-case name in `Model.fix_name` and, if it's user-facing, a line in
   the README.
