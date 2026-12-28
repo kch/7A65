@@ -316,3 +316,98 @@ func TestUsage(t *testing.T) {
 		t.Errorf("missing file: exit %d", code)
 	}
 }
+
+func mp4Box(kind string, body ...[]byte) []byte {
+	b := bytes.Join(body, nil)
+	h := make([]byte, 8)
+	binary.BigEndian.PutUint32(h, uint32(len(b)+8))
+	copy(h[4:], kind)
+	return append(h, b...)
+}
+
+func mp4Data(code byte, value []byte) []byte {
+	return mp4Box("data", []byte{0, 0, 0, code, 0, 0, 0, 0}, value)
+}
+
+// mp4Moov is a moov box with iTunes tags: udta/meta/ilst with these items.
+func mp4Moov(items ...[]byte) []byte {
+	meta := mp4Box("meta", make([]byte, 4), mp4Box("hdlr", make([]byte, 25)), mp4Box("ilst", items...))
+	return mp4Box("moov", mp4Box("mvhd", make([]byte, 100)), mp4Box("udta", meta))
+}
+
+var (
+	mp4Ftyp  = mp4Box("ftyp", []byte("M4A \x00\x00\x00\x00M4A mp42isom"))
+	mp4Mdat  = mp4Box("mdat", bytes.Repeat([]byte{0x21, 0x10}, 300))
+	mp4Cover = append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, make([]byte, 60)...)
+	mp4Items = [][]byte{
+		mp4Box("\xa9nam", mp4Data(1, []byte("Box Title"))),
+		mp4Box("\xa9ART", mp4Data(1, []byte("Placeholder Band"))),
+		mp4Box("trkn", mp4Data(0, []byte{0, 0, 0, 4, 0, 10, 0, 0})),
+		mp4Box("gnre", mp4Data(0, []byte{0, 18})),
+		mp4Box("covr", mp4Data(13, mp4Cover)),
+		mp4Box("NITR"),
+	}
+)
+
+func TestMP4(t *testing.T) {
+	moov := mp4Moov(mp4Items...)
+	paths := []string{
+		writeFile(t, "a.m4a", mp4Ftyp, moov, mp4Mdat),
+		// moov after mdat, an ID3v2 tag glued on the front, ID3v1 at the end
+		writeFile(t, "b.m4a", v23Tag(frame23("TIT2", text("Glued"))), mp4Ftyp, mp4Mdat, moov, v1("End Title", 1, 17)),
+		// mdat whose last 128 bytes look like an ID3v1 tag
+		writeFile(t, "c.m4a", mp4Ftyp, moov, mp4Box("mdat", v1("Not A Tag", 1, 17))),
+		// an ID3v2.4 tag appended after the boxes
+		writeFile(t, "e.m4a", mp4Ftyp, moov, mp4Mdat, v24Appended(frame24("TIT2", text("Appended")))),
+		// a box whose size runs past the end of the file
+		writeFile(t, "d.m4a", mp4Ftyp, moov, mp4Box("mdat", make([]byte, 40))[:30]),
+	}
+	rs := runJSON(t, paths...)
+	kinds := func(r FileResult) string {
+		var ks []string
+		for _, tag := range r.Tags {
+			ks = append(ks, tag.Kind)
+		}
+		return strings.Join(ks, " ")
+	}
+	a := rs[0]
+	if kinds(a) != "mp4" || a.Tags[0].Offset != int64(len(mp4Ftyp)) || len(a.Notes) != 0 {
+		t.Fatalf("a.m4a: tags %q, notes %q", kinds(a), a.Notes)
+	}
+	c := a.Tags[0].Clean
+	if str(c.Title) != "Box Title" || str(c.Artist) != "Placeholder Band" || num(c.Track) != 4 || num(c.TrackTotal) != 10 ||
+		strings.Join(c.Genres, ",") != "Rock" || c.Pictures != 1 {
+		t.Errorf("a.m4a clean %+v", c)
+	}
+	f := a.Tags[0].Frames
+	if len(f) != 6 || f[4].Type != "picture" || f[4].Mime != "image/jpeg" || num(f[4].DataSize) != uint64(len(mp4Cover)) {
+		t.Errorf("a.m4a frames %+v", f)
+	}
+	if len(f) == 6 && (f[5].ID != "NITR" || len(f[5].Warnings) != 1) {
+		t.Errorf("empty item %+v", f[5])
+	}
+	if kinds(rs[1]) != "id3v2 mp4 id3v1" || str(rs[1].Tags[1].Clean.Title) != "Box Title" || str(rs[1].Tags[2].Clean.Title) != "End Title" {
+		t.Errorf("b.m4a: tags %q", kinds(rs[1]))
+	}
+	if kinds(rs[2]) != "mp4" {
+		t.Errorf("c.m4a: tags %q, want the ID3v1 look-alike inside mdat left alone", kinds(rs[2]))
+	}
+	if kinds(rs[3]) != "mp4 id3v2" || len(rs[3].Notes) != 0 {
+		t.Errorf("e.m4a: tags %q, notes %q", kinds(rs[3]), rs[3].Notes)
+	}
+	if kinds(rs[4]) != "mp4" || len(rs[4].Notes) != 1 || !strings.Contains(rs[4].Notes[0], "broken size") {
+		t.Errorf("d.m4a: tags %q, notes %q", kinds(rs[4]), rs[4].Notes)
+	}
+
+	if r := readFileWith(paths[0], true); !bytes.Equal(r.Cover, mp4Cover) {
+		t.Errorf("cover %d bytes, want %d", len(r.Cover), len(mp4Cover))
+	}
+	var out bytes.Buffer
+	run([]string{"--color", "--brief", paths[1]}, &out, &out, false)
+	if s := out.String(); !strings.Contains(s, "Box Title") || !strings.Contains(s, "ID3v2.3.0, MP4, ID3v1.1") {
+		t.Errorf("brief view:\n%s", s)
+	}
+	if n := liveAllocs(); n != 0 {
+		t.Errorf("%d Roc allocations left", n)
+	}
+}

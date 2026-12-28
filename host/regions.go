@@ -34,10 +34,10 @@ const (
 	maxMetadata = 64 << 20
 )
 
-// findRegions locates every tag in a file: ID3v2 tags stacked at the start,
-// an APEv2 tag with a header or a FLAC metadata section after them, then from
-// the end ID3v1, Enhanced TAG, and in any order appended ID3v2.4, APE and
-// Lyrics3 tags.
+// findRegions locates every tag region in a file: ID3v2 tags stacked at the
+// start, an APEv2 tag with a header or a FLAC metadata section after them,
+// from the end ID3v1, Enhanced TAG, and in any order appended ID3v2.4, APE
+// and Lyrics3 tags, and in an MP4 file its moov box.
 // It only reads.
 func findRegions(f io.ReaderAt, size int64) (regions []region, notes []string, err error) {
 	at := func(off int64, n int64) ([]byte, error) {
@@ -260,6 +260,26 @@ func findRegions(f io.ReaderAt, size int64) (regions []region, notes []string, e
 			break
 		}
 	}
+	if startEnd+8 <= size {
+		h, err := at(startEnd, 8)
+		if err != nil {
+			return nil, nil, err
+		}
+		if string(h[4:8]) == "ftyp" {
+			tailAt := end
+			moov, tailOK, mp4Notes, err := findMoov(at, startEnd, size, tailAt)
+			if err != nil {
+				return nil, nil, err
+			}
+			notes = append(notes, mp4Notes...)
+			if moov != nil {
+				regions = append(regions, *moov)
+			}
+			if !tailOK {
+				tail = nil
+			}
+		}
+	}
 	for i := len(tail) - 1; i >= 0; i-- {
 		regions = append(regions, tail[i])
 	}
@@ -357,4 +377,70 @@ func flacLength(at func(off, n int64) ([]byte, error), off, size int64) (n int64
 		}
 	}
 	return pos - off, fmt.Sprintf("FLAC metadata at %d has no last block", off), nil
+}
+
+// maxMoov bounds the moov box read into memory. Apart from sample tables a
+// moov box is small; one past this is no tag container worth reading.
+const maxMoov = 64 << 20
+
+// findMoov walks an MP4 file's top-level boxes from start by their headers
+// alone, so mdat is never read, and returns the first moov box. tailAt is
+// where the tags found at the end of the file start (size when none): a walk
+// that stops there has met those tags, while one that runs past it found
+// audio that only looked like a tag, and tailOK is false.
+func findMoov(at func(int64, int64) ([]byte, error), start, size, tailAt int64) (moov *region, tailOK bool, notes []string, err error) {
+	off := start
+	moovs := 0
+	for off+8 <= size {
+		h, err := at(off, 8)
+		if err != nil {
+			return nil, false, nil, err
+		}
+		kind := string(h[4:8])
+		n, header := int64(binary.BigEndian.Uint32(h[:4])), int64(8)
+		switch n {
+		case 1:
+			if off+16 > size {
+				n = -1
+				break
+			}
+			x, err := at(off+8, 8)
+			if err != nil {
+				return nil, false, nil, err
+			}
+			n, header = -1, 16
+			if big := binary.BigEndian.Uint64(x); big <= uint64(size-off) {
+				n = int64(big)
+			}
+		case 0:
+			// Runs to the end of the file, before any tags appended there.
+			n = max(tailAt-off, 0)
+		}
+		if n < header || n > size-off {
+			if off != tailAt {
+				notes = append(notes, fmt.Sprintf("MP4 box %q at %d has a broken size; boxes after it not read", kind, off))
+			}
+			break
+		}
+		if kind == "moov" {
+			moovs++
+			switch {
+			case moovs > 1:
+				notes = append(notes, fmt.Sprintf("another moov box at %d, not read", off))
+			case n > maxMoov:
+				notes = append(notes, fmt.Sprintf("moov box at %d is %d bytes, too large to read", off, n))
+			default:
+				b, err := at(off, n)
+				if err != nil {
+					return nil, false, nil, err
+				}
+				moov = &region{off, b}
+			}
+		}
+		off += n
+	}
+	if moovs == 0 {
+		notes = append(notes, "MP4 file with no moov box")
+	}
+	return moov, off <= tailAt, notes, nil
 }

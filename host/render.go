@@ -75,7 +75,7 @@ func renderTag(w io.Writer, p palette, t Tag) {
 		field("rating", fmt.Sprintf("%s%s (%d)", strings.Repeat("★", int(*c.Stars)), strings.Repeat("☆", 5-int(*c.Stars)), *c.Rating))
 	}
 
-	if len(t.Frames) > 0 && (t.Kind == "id3v2" || t.Kind == "ape" || t.Kind == "lyrics3" || t.Kind == "flac") {
+	if len(t.Frames) > 0 && (t.Kind == "id3v2" || t.Kind == "ape" || t.Kind == "lyrics3" || t.Kind == "flac" || t.Kind == "mp4") {
 		width := 4
 		if t.Kind == "flac" {
 			width = 14
@@ -122,7 +122,10 @@ func frameText(f Frame) string {
 	case "user-text":
 		return quote(str(f.Desc)) + ": " + strings.Join(f.Values, " / ")
 	case "comment", "lyrics":
-		s := "[" + f.Lang + "] "
+		s := ""
+		if f.Lang != "" {
+			s = "[" + f.Lang + "] "
+		}
 		if d := str(f.Desc); d != "" {
 			s += d + ": "
 		}
@@ -320,12 +323,12 @@ func renderBrief(w io.Writer, r FileResult, color, cover, kitty, terminal bool) 
 	}
 }
 
-// mainTag is the tag that speaks for a file: its FLAC metadata when that
-// names a title, artist or album, else the first ID3v2 tag, else the first
-// tag of any kind. tags is not empty.
+// mainTag is the tag that speaks for a file: its FLAC metadata or MP4 tags
+// when they name a title, artist or album, else the first ID3v2 tag, else the
+// first tag of any kind. tags is not empty.
 func mainTag(tags []Tag) Tag {
 	for _, t := range tags {
-		if c := t.Clean; t.Kind == "flac" && (c.Title != nil || c.Artist != nil || c.Album != nil) {
+		if c := t.Clean; (t.Kind == "flac" || t.Kind == "mp4") && (c.Title != nil || c.Artist != nil || c.Album != nil) {
 			return t
 		}
 	}
@@ -337,12 +340,15 @@ func mainTag(tags []Tag) Tag {
 	return tags[0]
 }
 
-// tagName is a tag's kind and version, as "ID3v2.4.0", "ID3v1.1", "APEv2" or "FLAC".
+// tagName is a tag's kind and version, as "ID3v2.4.0", "ID3v1.1", "APEv2", "FLAC" or "MP4".
 func tagName(t Tag) string {
-	if t.Kind == "unknown" {
+	switch t.Kind {
+	case "unknown":
 		return "unknown region"
+	case "mp4":
+		return "MP4"
 	}
-	return map[string]string{"id3v2": "ID3v", "id3v1": "ID3v", "id3v1-enhanced": "Enhanced ", "ape": "APEv", "lyrics3": "Lyrics3v", "flac": "FLAC"}[t.Kind] + t.Version
+	return map[string]string{"id3v2": "ID3v", "id3v1": "ID3v", "id3v1-enhanced": "Enhanced ", "ape": "APEv", "lyrics3": "Lyrics3v", "flac": "FLAC", "mp4": "MP4"}[t.Kind] + t.Version
 }
 
 // line is one line of the brief view, and how far its wrapped continuations

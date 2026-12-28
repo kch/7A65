@@ -1,6 +1,6 @@
 # id3
 
-Prints every ID3, APE and Lyrics3 tag and FLAC metadata section in audio files. Never writes to the files it reads.
+Prints every ID3, APE, Lyrics3 and MP4 tag and FLAC metadata section in audio files. Never writes to the files it reads.
 
     id3 [--json | --color] FILE...
 
@@ -35,6 +35,8 @@ lengths that run past the end are warnings. COVERART and
 METADATA_BLOCK_PICTURE comments (base64 pictures) are reported by size, not
 decoded. The text view cuts a comment value at 500 characters; JSON keeps it
 whole.
+- MP4 tags (m4a, mp4, m4b, m4p): the iTunes items in moov/udta/meta/ilst,
+  with ID3 tags glued on the front or the end of the file read as above.
 
 ID3v2 details handled: syncsafe sizes, whole-tag unsynchronization (2.2,
 2.3), per-frame unsynchronization and data length indicators (2.4), the
@@ -53,10 +55,31 @@ Lyrics3 v2 fields (IND, LYR, INF, AUT, EAL, EAR, ETT, IMG and any other) are
 Latin-1 text frames; EAL, EAR and ETT fill the album, artist and title of the
 clean summary.
 
+MP4 details handled: a file is MP4 when an `ftyp` box starts it (after any
+ID3v2 tags). The host walks the top-level boxes by their headers alone
+(64-bit sizes, size 0 running to the end), so the audio in `mdat` is never
+read and `moov` is found before or after it, and hands Roc only the `moov`
+box. In it, meta in iTunes style (with version and flags) and in QuickTime
+style (without), every item with its data boxes decoded by type code:
+UTF-8, UTF-16, signed and unsigned integers, JPEG, PNG and BMP covers, and
+implicit values (trkn and disk pairs, numbers such as tmpo, cpil, gnre and
+rtng). Free-form `----` items show as their mean and name, such as
+"com.apple.iTunes:iTunNORM". Each frame's flags name its data type. An item
+with no data box, several data boxes in one item, text padded with NULs,
+trkn or disk of odd length or stored as text, a box whose size breaks its
+parent, and more than one udta or meta box each become a warning; reading
+goes on. An ID3v1 look-alike at the end of the file that the boxes cover is
+audio, and left alone.
+
 The clean summary resolves genres ("(13)", "13", "(4)Eurodisco", "(RX)",
 "(CR)" and plain text), splits "3/12" into number and total, builds a date
 from TDRC, or from TYER and TDAT, and turns a POPM rating into stars on the
-scale Windows Media Player writes.
+scale Windows Media Player writes. For MP4 it takes title, artist, album
+artist, album, grouping, composer, genre (`©gen`, else the `gnre` number,
+which is the ID3v1 number plus one), date and year from `©day`, track and
+disc with totals, BPM from `tmpo`, compilation, comment, a key from the
+free-form `initialkey`, the number of covers, and whether there are lyrics.
+`rtng` is the content advisory, shown in the frames, not a star rating.
 
 ## How it is built
 
@@ -73,7 +96,8 @@ The tag model is Roc; the host is Go.
   assembles the JSON; `Names.roc` holds the genre, picture type and
   ID3v2.2 frame ID tables. Bad input never crashes it: every read is
   bounds-checked, and a bad frame becomes a warning on that frame.
-- `Flac.roc` does the same for a FLAC metadata section.
+- `Flac.roc` does the same for a FLAC metadata section, and `Mp4.roc` for an
+  MP4 file's `moov` box.
 - `host/` is the Go program. It finds the metadata regions in a file (never
   the audio), hands each one to Roc, decodes the JSON into typed structs, and prints text or JSON.
   `host/roc_runtime.c` holds the Roc runtime symbols and the one call into
@@ -100,8 +124,11 @@ builds `lib/<target>/libapp.a`, builds `./id3`, and runs the Go tests.
   genre references, unsynchronization and damaged tags.
 - `roc test Flac.roc`: metadata blocks, comments, pictures and damaged
   lengths.
+- `roc test Mp4.roc`: synthetic moov boxes for every item kind and each
+  census case.
 - `cd host && go test`: builds synthetic files with every kind of tag in one
-  file, damaged and untagged files, and checks the whole command, JSON and
+  file, MP4 files (moov before and after mdat, ID3 tags around it, an ID3v1
+  look-alike inside mdat, a broken box), damaged and untagged files, and checks the whole command, JSON and
   text output, including that control characters in tags never reach the
   terminal and that every Roc allocation is released.
 
@@ -112,6 +139,10 @@ All fixtures are synthetic.
 - Writing tags.
 - Decompressing compressed frames, and reading frames such as USER, SYLT,
   ETCO, RVA2 and CHAP beyond the preview.
-- Other tag formats: MP4 atoms, Vorbis comments in Ogg files.
+- Other tag formats: Vorbis comments in Ogg files.
 - Extracting APE cover art, and decoding base64 pictures held in Vorbis comments.
 - Repairing text that is double-encoded or in the wrong encoding.
+- In MP4: QuickTime metadata (moov/meta with keys) and QuickTime text items
+  directly in udta, which a warning names when present; track-level udta and
+  chapters. Star ratings are not in MP4 files; iTunes keeps them in its
+  library.
