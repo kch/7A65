@@ -215,6 +215,10 @@ shadowing included, so a local can't reuse a name from an outer scope.
 
 - Roc: `expect` blocks at the bottom of each module, on byte-level
   fixtures. `roc test Module.roc`.
+- Roc notes: `.agents/checks/check-notes.sh` checks the claims in
+  `.agents/roc-notes.md` and `roc-style.md` that running code can, with
+  expects in `NotesChecks.roc` and small snippets compiled on their own.
+  A claim added to the notes gets its check there.
 - Go: `host/main_test.go` builds synthetic files with every kind of tag and
   checks the whole command, including exit codes, the views, stdin lists,
   cover modes, and that every Roc allocation is released.

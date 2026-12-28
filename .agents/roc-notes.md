@@ -116,3 +116,20 @@ or running it.
   `set -e`, treats a warning as a failure.
 - `roc test ... | tail -1` can show a blank line and hide a compile error
   printed earlier; check the exit code or grep for passed, failed, error.
+
+## Checks
+
+`checks/` checks the claims here and in `roc-style.md` that running code
+can: `NotesChecks.roc` those a program shows, `check-notes.sh` those
+about the compiler's errors and warnings. `build.sh` runs them; a new
+claim gets its check there. Not checked:
+
+- Here: that there are no range or refinement types (an absence); what
+  Roc 0.2.0 forbids; under "Building with Go", the archive, Go's build
+  cache, `roc glue` and a crash ending the process, which the build and
+  the Go tests rely on but nothing checks alone, and `tail -1` showing a
+  blank line; the editing advice under "Tests".
+- `roc-style.md`: the counts and citations from Richard Feldman's code,
+  which describe his code, not the language.
+- `roc-go-interop.md`: all of it, measured on a spike outside this
+  repository, hosted functions having to be effectful included.
