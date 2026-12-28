@@ -911,7 +911,7 @@ Id3 :: [].{
 	## how, the raw text of an invalid value, or nothing.
 	judged : Model.Field(a) -> [Fix(Str, Str), Bad(Str), Fine]
 	judged = |f| match f {
-		Fixed({ raw, how, .. }) => Fix(raw, how)
+		Fixed({ raw, how, .. }) => Fix(raw, Model.fix_name(how))
 		Invalid(raw) => Bad(raw)
 		_ => Fine
 	}
@@ -1187,4 +1187,16 @@ expect {
 	frames = frame("TYER", [0].concat("2001".to_utf8())).concat(frame("TDAT", [0].concat("0302".to_utf8()))).concat(frame("TIME", [0].concat("1430".to_utf8())))
 	t = Id3.read([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames))
 	Model.date_text(t.clean) == Known("2001-02-03T14:30")
+}
+
+# A repaired field is in the clean record, and `fixed` names the repair.
+expect {
+	date = Model.date_from(Known("2004"))
+	match date {
+		Known(value) => {
+			json = Id3.clean_json({ ..Model.empty_clean, date: Fixed({ value, raw: "2004\u(0)", how: TrimmedNul }) })
+			json == "{\"date\":\"2004\",\"year\":2004,\"fixed\":[{\"field\":\"date\",\"raw\":\"2004\\u0000\",\"how\":\"trimmed-nul\"}]}"
+		}
+		_ => False
+	}
 }

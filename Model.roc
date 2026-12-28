@@ -6,9 +6,34 @@ Model :: [].{
 	## A value a tag may or may not hold.
 	Opt(a) : [Missing, Known(a)]
 
+	## How a clean value was repaired from what the tag held.
+	Fix : [
+		Windows1252AsLatin1,
+		Utf8AsLatin1,
+		DoubleEncodedUtf8,
+		Utf8InId3v23,
+		Utf16WithoutBom,
+		Utf16WrongBom,
+		Utf16OddLength,
+		TrimmedNul,
+	]
+
+	## The JSON name of a fix.
+	fix_name : Fix -> Str
+	fix_name = |fix| match fix {
+		Windows1252AsLatin1 => "windows-1252-as-latin1"
+		Utf8AsLatin1 => "utf8-as-latin1"
+		DoubleEncodedUtf8 => "double-encoded-utf8"
+		Utf8InId3v23 => "utf8-in-id3v2.3"
+		Utf16WithoutBom => "utf16-without-bom"
+		Utf16WrongBom => "utf16-wrong-bom"
+		Utf16OddLength => "utf16-odd-length"
+		TrimmedNul => "trimmed-nul"
+	}
+
 	## A clean field, judged: absent, present and valid, repaired into a valid
 	## value from the raw text (saying how), or present but not usable.
-	Field(a) : [Missing, Known(a), Fixed({ value : a, raw : Str, how : Str }), Invalid(Str)]
+	Field(a) : [Missing, Known(a), Fixed({ value : a, raw : Str, how : Fix }), Invalid(Str)]
 
 	## Which kind of tag a region is, carrying only the facts that kind has.
 	## An ID3v1 tag is version 1.1 when its comment's last byte is a track.
