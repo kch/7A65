@@ -186,13 +186,11 @@ Flac :: [].{
 		len_at = desc_at + 4 + desc_len + 16
 		size = Bytes.be32(d, len_at)
 		data = d.sublist({ start: len_at + 4, len: size })
-		length_warning =
-			if (len_at + 4 > n)
-				["PICTURE block is cut short"]
-			else if (data.len() < size)
-				["picture says ${size.to_str()} bytes, ${data.len().to_str()} left in the block"]
-			else
-				[]
+		length_warning = match (len_at + 4 > n, data.len() < size) {
+			(True, _) => ["PICTURE block is cut short"]
+			(_, True) => ["picture says ${size.to_str()} bytes, ${data.len().to_str()} left in the block"]
+			_ => []
+		}
 		other_warnings = Model.texts_if([
 			(!(mime.ok and desc.ok), "invalid UTF-8"),
 			(kind > 255, "picture type ${kind.to_str()} is out of range"),
