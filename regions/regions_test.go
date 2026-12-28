@@ -200,3 +200,24 @@ func TestKinds(t *testing.T) {
 		}
 	}
 }
+
+// The span between the tags runs from the end of those at the start to the
+// start of those at the end, and the head is its first bytes.
+func TestScanBetween(t *testing.T) {
+	start := v23Tag(frame23("TIT2", text("Start")))
+	audio := bytes.Repeat([]byte{0xAA}, HeadLen+100)
+	end := make([]byte, 128)
+	copy(end, "TAG")
+	file := bytes.Join([][]byte{start, audio, end}, nil)
+	l, err := Scan(bytes.NewReader(file), int64(len(file)), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Span{int64(len(start)), int64(len(start) + len(audio))}
+	if l.Between != want || len(l.Regions) != 2 {
+		t.Errorf("between %+v, %d regions; want %+v, 2", l.Between, len(l.Regions), want)
+	}
+	if !bytes.Equal(l.Head, audio[:HeadLen]) {
+		t.Errorf("head is %d bytes, not the span's first %d", len(l.Head), HeadLen)
+	}
+}

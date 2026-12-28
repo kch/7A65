@@ -153,6 +153,39 @@ func Find(f io.ReaderAt, size int64) (regions []Region, notes []string, err erro
 // FindWith is Find, leaving picture data in ID3v2 tags unread
 // when skipPictures is set.
 func FindWith(f io.ReaderAt, size int64, skipPictures bool) (regions []Region, notes []string, err error) {
+	l, err := Scan(f, size, skipPictures)
+	return l.Regions, l.Notes, err
+}
+
+// A Span is a run of a file's bytes, from Start up to End.
+type Span struct{ Start, End int64 }
+
+// Len is how many bytes the span holds.
+func (s Span) Len() int64 { return s.End - s.Start }
+
+// Layout is what Scan finds in a file: its tag regions, notes on odd
+// layouts, the span between the tags found at its start (ID3v2, APE, FLAC
+// metadata) and those found at its end, and the first HeadLen bytes of
+// that span. In an MP3 or FLAC file the span is the audio; in an MP4 file
+// it holds the boxes.
+type Layout struct {
+	Regions []Region
+	Notes   []string
+	Between Span
+	Head    []byte
+}
+
+// HeadLen is how much of the span between the tags Scan reads: room for an
+// MP3's first frame and the next one's header, with some junk before them.
+// It is read right after the tags at the start, and Scan reads the start
+// of that span anyway, so it costs next to nothing; more would.
+const HeadLen = 4 << 10
+
+// Scan is FindWith, also saying where the tags at either end leave off.
+func Scan(f io.ReaderAt, size int64, skipPictures bool) (Layout, error) {
+	var regions []Region
+	var notes []string
+	var err error
 	at := func(off int64, n int64) ([]byte, error) {
 		if off < 0 || n < 0 || off+n > size {
 			return nil, io.ErrUnexpectedEOF
@@ -172,7 +205,7 @@ func FindWith(f io.ReaderAt, size int64, skipPictures bool) (regions []Region, n
 	for i := 0; i < maxStacked && off+id3Header <= size; i++ {
 		h, err := at(off, id3Header)
 		if err != nil {
-			return nil, nil, err
+			return Layout{}, err
 		}
 		if string(h[:3]) != "ID3" || h[3] == 0xFF || h[4] == 0xFF || !syncsafeOK(h[6:10]) {
 			break
@@ -191,13 +224,13 @@ func FindWith(f io.ReaderAt, size int64, skipPictures bool) (regions []Region, n
 		}
 		b, err := read(off, n)
 		if err != nil {
-			return nil, nil, err
+			return Layout{}, err
 		}
 		regions = append(regions, Region{off, b, ID3v2})
 		off += n
 		if i+1 < maxStacked && len(regions) > 0 {
 			if gap, err := gapToTag(at, off, size); err != nil {
-				return nil, nil, err
+				return Layout{}, err
 			} else if gap > 0 {
 				gapNote, gapStart = len(notes), off+gap
 				notes = append(notes, fmt.Sprintf("ID3v2 tag at %d follows %d bytes after the previous one", off+gap, gap))
@@ -208,7 +241,7 @@ func FindWith(f io.ReaderAt, size int64, skipPictures bool) (regions []Region, n
 	if off+apeBlock <= size {
 		h, err := at(off, apeBlock)
 		if err != nil {
-			return nil, nil, err
+			return Layout{}, err
 		}
 		if string(h[:8]) == "APETAGEX" && binary.LittleEndian.Uint32(h[apeFlagsAt:])&apeIsHeader != 0 {
 			// The size covers the items and the footer, not this header.
@@ -223,7 +256,7 @@ func FindWith(f io.ReaderAt, size int64, skipPictures bool) (regions []Region, n
 			}
 			b, err := at(off, n)
 			if err != nil {
-				return nil, nil, err
+				return Layout{}, err
 			}
 			regions = append(regions, Region{off, b, APE})
 			off += n
@@ -232,25 +265,29 @@ func FindWith(f io.ReaderAt, size int64, skipPictures bool) (regions []Region, n
 	if off+4 <= size {
 		magic, err := at(off, 4)
 		if err != nil {
-			return nil, nil, err
+			return Layout{}, err
 		}
 		if string(magic) == "fLaC" {
 			n, note, err := flacLength(at, off, size)
 			if err != nil {
-				return nil, nil, err
+				return Layout{}, err
 			}
 			if note != "" {
 				notes = append(notes, note)
 			}
 			b, err := at(off, n)
 			if err != nil {
-				return nil, nil, err
+				return Layout{}, err
 			}
 			regions = append(regions, Region{off, b, FLAC})
 			off += n
 		}
 	}
 	startEnd := off
+	head, err := at(startEnd, min(HeadLen, size-startEnd))
+	if err != nil {
+		return Layout{}, err
+	}
 
 	end := size
 	var tail []Region // last in the file first
@@ -382,7 +419,7 @@ func FindWith(f io.ReaderAt, size int64, skipPictures bool) (regions []Region, n
 		found := false
 		if !seenV1 {
 			if found, err = id3v1(); err != nil {
-				return nil, nil, err
+				return Layout{}, err
 			}
 			seenV1 = found
 		}
@@ -391,7 +428,7 @@ func FindWith(f io.ReaderAt, size int64, skipPictures bool) (regions []Region, n
 				break
 			}
 			if found, err = peel(); err != nil {
-				return nil, nil, err
+				return Layout{}, err
 			}
 		}
 		if !found {
@@ -401,11 +438,11 @@ func FindWith(f io.ReaderAt, size int64, skipPictures bool) (regions []Region, n
 	// An ID3v2.3 tag appended at the end has no footer pointing at it: look
 	// for a header whose size ends exactly where the end tags begin.
 	if start, err := tagEndingAt(at, startEnd, end); err != nil {
-		return nil, nil, err
+		return Layout{}, err
 	} else if start >= 0 {
 		b, err := at(start, end-start)
 		if err != nil {
-			return nil, nil, err
+			return Layout{}, err
 		}
 		tail = append(tail, Region{start, b, ID3v2})
 		end = start
@@ -421,27 +458,27 @@ func FindWith(f io.ReaderAt, size int64, skipPictures bool) (regions []Region, n
 	if startEnd+boxHeader <= size {
 		h, err := at(startEnd, boxHeader)
 		if err != nil {
-			return nil, nil, err
+			return Layout{}, err
 		}
 		if string(h[4:8]) == "ftyp" {
 			tailAt := end
 			moov, tailOK, mp4Notes, err := findMoov(at, startEnd, size, tailAt)
 			if err != nil {
-				return nil, nil, err
+				return Layout{}, err
 			}
 			notes = append(notes, mp4Notes...)
 			if moov != nil {
 				regions = append(regions, *moov)
 			}
 			if !tailOK {
-				tail = nil
+				tail, end = nil, size
 			}
 		}
 	}
 	for i := len(tail) - 1; i >= 0; i-- {
 		regions = append(regions, tail[i])
 	}
-	return regions, notes, nil
+	return Layout{regions, notes, Span{startEnd, max(end, startEnd)}, head}, nil
 }
 
 // An APE header or footer, where its size and flags sit, and the flags that
