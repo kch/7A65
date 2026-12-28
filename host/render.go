@@ -33,7 +33,7 @@ func render(w io.Writer, r FileResult, color bool) {
 		return
 	}
 	if len(r.Tags) == 0 {
-		fmt.Fprintf(w, "  %sno ID3 tags%s\n", p.dim, p.reset)
+		fmt.Fprintf(w, "  %sno tags%s\n", p.dim, p.reset)
 	}
 	for _, t := range r.Tags {
 		renderTag(w, p, t)
@@ -75,14 +75,22 @@ func renderTag(w io.Writer, p palette, t Tag) {
 		field("rating", fmt.Sprintf("%s%s (%d)", strings.Repeat("★", int(*c.Stars)), strings.Repeat("☆", 5-int(*c.Stars)), *c.Rating))
 	}
 
-	if len(t.Frames) > 0 && (t.Kind == "id3v2" || t.Kind == "ape" || t.Kind == "lyrics3") {
+	if len(t.Frames) > 0 && (t.Kind == "id3v2" || t.Kind == "ape" || t.Kind == "lyrics3" || t.Kind == "flac") {
+		width := 4
+		if t.Kind == "flac" {
+			width = 14
+		}
 		fmt.Fprintf(w, "    %sframes%s\n", p.dim, p.reset)
 		for _, f := range t.Frames {
 			extra := ""
 			if len(f.Flags) > 0 {
 				extra = " " + p.dim + "[" + strings.Join(f.Flags, ", ") + "]" + p.reset
 			}
-			fmt.Fprintf(w, "    %s%-4s%s  %s%s\n", p.green, clean(f.ID), p.reset, clean(frameText(f)), extra)
+			value := frameText(f)
+			if t.Kind == "flac" {
+				value = cut(value)
+			}
+			fmt.Fprintf(w, "    %s%-*s%s  %s%s\n", p.green, width, clean(f.ID), p.reset, clean(value), extra)
 			for _, m := range f.Warnings {
 				fmt.Fprintf(w, "          %s! %s%s\n", p.yellow, clean(m), p.reset)
 			}
@@ -91,6 +99,18 @@ func renderTag(w io.Writer, p palette, t Tag) {
 	for _, m := range t.Warnings {
 		fmt.Fprintf(w, "    %s! %s%s\n", p.yellow, clean(m), p.reset)
 	}
+}
+
+// maxShown is how much of one FLAC comment the text view prints; programs
+// store blobs of many kilobytes there. The JSON keeps the whole value.
+const maxShown = 500
+
+// cut shortens s to maxShown characters, saying how long it is.
+func cut(s string) string {
+	if r := []rune(s); len(r) > maxShown {
+		return fmt.Sprintf("%s... (%s)", string(r[:maxShown]), bytesText(uint64(len(s))))
+	}
+	return s
 }
 
 // frameText is a one-line summary of a frame's content.
@@ -128,6 +148,9 @@ func frameText(f Frame) string {
 	case "encrypted":
 		return fmt.Sprintf("encrypted, %s, not decoded", bytesText(uint64(f.Size)))
 	default:
+		if f.Preview == "" {
+			return bytesText(uint64(f.Size))
+		}
 		return fmt.Sprintf("%s: %s", bytesText(uint64(f.Size)), f.Preview)
 	}
 }
@@ -187,8 +210,7 @@ func bytesText(n uint64) string {
 }
 
 // renderBrief writes what iTunes would show for a file: the fields of its
-// main tag (the first ID3v2 tag, else the first tag of any kind), then one
-// line naming every tag present. With cover set, the cover art takes a fixed
+// main tag (see mainTag), then one line naming every tag present. With cover set, the cover art takes a fixed
 // coverCols by coverRows cells to the left, as kitty graphics or half blocks.
 func renderBrief(w io.Writer, r FileResult, color, cover, kitty, terminal bool) {
 	p := newPalette(color)
@@ -199,13 +221,7 @@ func renderBrief(w io.Writer, r FileResult, color, cover, kitty, terminal bool) 
 	} else if len(r.Tags) == 0 {
 		add(fmt.Sprintf("%sno tags%s", p.dim, p.reset), 0)
 	} else {
-		main := r.Tags[0]
-		for _, t := range r.Tags {
-			if t.Kind == "id3v2" {
-				main = t
-				break
-			}
-		}
+		main := mainTag(r.Tags)
 		field := func(label, value, color string) {
 			if value != "" {
 				add(fmt.Sprintf("%s%-13s%s %s%s%s", p.dim, label, p.reset, color, clean(value), p.reset), 14)
@@ -304,12 +320,29 @@ func renderBrief(w io.Writer, r FileResult, color, cover, kitty, terminal bool) 
 	}
 }
 
-// tagName is a tag's kind and version, as "ID3v2.4.0", "ID3v1.1" or "APEv2".
+// mainTag is the tag that speaks for a file: its FLAC metadata when that
+// names a title, artist or album, else the first ID3v2 tag, else the first
+// tag of any kind. tags is not empty.
+func mainTag(tags []Tag) Tag {
+	for _, t := range tags {
+		if c := t.Clean; t.Kind == "flac" && (c.Title != nil || c.Artist != nil || c.Album != nil) {
+			return t
+		}
+	}
+	for _, t := range tags {
+		if t.Kind == "id3v2" {
+			return t
+		}
+	}
+	return tags[0]
+}
+
+// tagName is a tag's kind and version, as "ID3v2.4.0", "ID3v1.1", "APEv2" or "FLAC".
 func tagName(t Tag) string {
 	if t.Kind == "unknown" {
 		return "unknown region"
 	}
-	return map[string]string{"id3v2": "ID3v", "id3v1": "ID3v", "id3v1-enhanced": "Enhanced ", "ape": "APEv", "lyrics3": "Lyrics3v"}[t.Kind] + t.Version
+	return map[string]string{"id3v2": "ID3v", "id3v1": "ID3v", "id3v1-enhanced": "Enhanced ", "ape": "APEv", "lyrics3": "Lyrics3v", "flac": "FLAC"}[t.Kind] + t.Version
 }
 
 // line is one line of the brief view, and how far its wrapped continuations

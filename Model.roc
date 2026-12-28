@@ -14,6 +14,7 @@ Model :: [].{
 		EnhancedTag,
 		Ape({ version : U8 }),
 		Lyrics3({ version : U8 }),
+		Flac,
 		Unknown,
 	]
 
@@ -52,6 +53,10 @@ Model :: [].{
 		Unknown({ preview : Str }),
 	]
 
+	## A rating on the scale its tag uses: an ID3 popularimeter byte (0-255),
+	## stars (0-5), or a percentage. Stars derive from any of them.
+	Rating : [Popm(U8), Stars(U8), Percent(U8)]
+
 	## A track or disc position. Either half can be missing on its own:
 	## "3", "3/12" and "/12" all turn up.
 	Position : { number : Opt(U64), total : Opt(U64) }
@@ -72,7 +77,7 @@ Model :: [].{
 		bpm : Opt(Str),
 		key : Opt(Str),
 		compilation : Opt(Bool),
-		rating : Opt(U8),
+		rating : Opt(Rating),
 		composer : Opt(Str),
 		grouping : Opt(Str),
 		pictures : U64,

@@ -7,6 +7,7 @@
 ## frame, and parsing goes on with the next one.
 
 import Ape
+import Flac
 import JsonOut
 import Lyrics3
 import Model
@@ -48,6 +49,7 @@ Id3 :: [].{
 		[0x54, 0x41, 0x47, ..] => Id3.read_v1(bytes)
 		[0x41, 0x50, 0x45, 0x54, 0x41, 0x47, 0x45, 0x58, ..] => Ape.read(bytes)
 		[0x4C, 0x59, 0x52, 0x49, 0x43, 0x53, 0x42, 0x45, 0x47, 0x49, 0x4E, ..] => Lyrics3.read(bytes)
+		[0x66, 0x4C, 0x61, 0x43, ..] => Flac.read(bytes)
 		_ => {
 			kind: Unknown,
 			size: bytes.len(),
@@ -507,7 +509,10 @@ Id3 :: [].{
 				Known(v) => if (v == "1") Known(True) else if (v == "0") Known(False) else Missing
 				Missing => Missing
 			},
-			rating,
+			rating: match rating {
+				Known(r) => Known(Popm(r))
+				Missing => Missing
+			},
 			composer: text(["TCOM", "TCM"]),
 			grouping: text(["TIT1", "TT1"]),
 			pictures: frames.keep_if(|f| match f.body {
@@ -683,6 +688,15 @@ Id3 :: [].{
 			}
 		}
 		$found
+	}
+
+	## Stars from a rating on any scale. A percentage rounds to the nearest
+	## fifth; a star count past 5 gives none.
+	rating_stars : Model.Rating -> Model.Opt(U8)
+	rating_stars = |r| match r {
+		Popm(p) => Known(Id3.stars(p))
+		Stars(n) => if (n <= 5) Known(n) else Missing
+		Percent(p) => if (p <= 100) Known((p + 10) // 20) else Missing
 	}
 
 	## Stars from a POPM rating, on the scale Windows Media Player writes:
@@ -867,6 +881,7 @@ Id3 :: [].{
 		EnhancedTag => "id3v1-enhanced"
 		Ape(_) => "ape"
 		Lyrics3(_) => "lyrics3"
+		Flac => "flac"
 		Unknown => "unknown"
 	}
 
@@ -878,6 +893,7 @@ Id3 :: [].{
 		EnhancedTag => "TAG+"
 		Ape({ version }) => version.to_str()
 		Lyrics3({ version }) => version.to_str()
+		Flac => ""
 		Unknown => ""
 	}
 
@@ -956,13 +972,16 @@ Id3 :: [].{
 			)
 			.concat(
 				match c.rating {
-					Known(v) => [("rating", JsonOut.num(v.to_u64()))]
+					Known(Popm(v)) | Known(Stars(v)) | Known(Percent(v)) => [("rating", JsonOut.num(v.to_u64()))]
 					Missing => []
 				},
 			)
 			.concat(
 				match c.rating {
-					Known(v) => [("stars", JsonOut.num(Id3.stars(v).to_u64()))]
+					Known(r) => match Id3.rating_stars(r) {
+						Known(count) => [("stars", JsonOut.num(count.to_u64()))]
+						Missing => []
+					}
 					Missing => []
 				},
 			)
@@ -1025,8 +1044,8 @@ expect {
 		and c.comment == Known("a note")
 		and c.date == Known("1999-12-24")
 		and Id3.clean_year(c) == Known(1999)
-		and c.rating == Known(196)
-		and c.rating == Known(196)
+		and c.rating == Known(Popm(196))
+		and c.rating == Known(Popm(196))
 		and (t.frames.get(9) ?? { id: "", size: 0, flags: [], warnings: [], body: Encrypted }).body == Picture({ mime: "image/png", kind: 3, desc: "front", size: 4, data: [1, 2, 3, 4] })
 		and t.clean.pictures == 1
 }

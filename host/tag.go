@@ -15,7 +15,7 @@ type FileResult struct {
 	Tags  []Tag    `json:"tags"`
 	Notes []string `json:"notes,omitempty"`
 	Error string   `json:"error,omitempty"`
-	Cover []byte   `json:"-"` // the first ID3v2 cover image, read only when asked for
+	Cover []byte   `json:"-"` // the cover image, read only when asked for
 }
 
 // Tag is one tag as the Roc parser describes it.
@@ -57,8 +57,9 @@ type Clean struct {
 	Lyrics      bool     `json:"lyrics"`
 }
 
-// Frame is one frame of an ID3v2 tag, or one field of an ID3v1 tag. Which
-// fields are set depends on Type.
+// Frame is one frame of an ID3v2 tag, one field of an ID3v1 tag, or one
+// comment or metadata block of a FLAC file. Which fields are set depends on
+// Type.
 type Frame struct {
 	ID          string   `json:"id"`
 	Size        int64    `json:"size"`

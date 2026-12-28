@@ -1,6 +1,6 @@
 # id3
 
-Prints every ID3, APE and Lyrics3 tag in audio files. Never writes to the files it reads.
+Prints every ID3, APE and Lyrics3 tag and FLAC metadata section in audio files. Never writes to the files it reads.
 
     id3 [--json | --color] FILE...
 
@@ -18,6 +18,23 @@ not be read, 2 for bad usage.
 - APEv1 and APEv2, with header, footer or both, at the end of the file (also
   after ID3v1) or, with a header, at the start.
 - Lyrics3 v1 and v2, at the end of the file.
+- FLAC metadata, including in files with an ID3v2 tag in front or an ID3v1
+  tag at the end, which are read too.
+
+FLAC details handled: STREAMINFO (sample rate, channels, bits per sample,
+total samples per channel as `frames`), VORBIS_COMMENT (vendor and one frame
+per comment, keys matched in any case), PICTURE (type, MIME, description,
+size, and the image for `--cover`), and the type and size of PADDING,
+APPLICATION, SEEKTABLE and CUESHEET blocks. In the summary, repeated text
+keys such as ARTIST are joined with "; ", GENRE gives several genres, and
+numbers, dates and COMMENT take the first value. Track and disc totals come
+from TRACKTOTAL, TOTALTRACKS, DISCTOTAL, TOTALDISCS or "3/12". A RATING up to
+5 counts as stars and up to 100 as a percentage. Repeated keys, comments
+without "=", invalid UTF-8, a second VORBIS_COMMENT block, block type 127 and
+lengths that run past the end are warnings. COVERART and
+METADATA_BLOCK_PICTURE comments (base64 pictures) are reported by size, not
+decoded. The text view cuts a comment value at 500 characters; JSON keeps it
+whole.
 
 ID3v2 details handled: syncsafe sizes, whole-tag unsynchronization (2.2,
 2.3), per-frame unsynchronization and data length indicators (2.4), the
@@ -54,8 +71,9 @@ The tag model is Roc; the host is Go.
   assembles the JSON; `Names.roc` holds the genre, picture type and
   ID3v2.2 frame ID tables. Bad input never crashes it: every read is
   bounds-checked, and a bad frame becomes a warning on that frame.
-- `host/` is the Go program. It finds the tag regions in a file, hands each
-  one to Roc, decodes the JSON into typed structs, and prints text or JSON.
+- `Flac.roc` does the same for a FLAC metadata section.
+- `host/` is the Go program. It finds the metadata regions in a file (never
+  the audio), hands each one to Roc, decodes the JSON into typed structs, and prints text or JSON.
   `host/roc_runtime.c` holds the Roc runtime symbols and the one call into
   Roc.
 
@@ -78,6 +96,8 @@ builds `lib/<target>/libapp.a`, builds `./id3`, and runs the Go tests.
   and damaged tags.
 - `roc test Id3.roc`: byte-level fixtures for each version, text encodings,
   genre references, unsynchronization and damaged tags.
+- `roc test Flac.roc`: metadata blocks, comments, pictures and damaged
+  lengths.
 - `cd host && go test`: builds synthetic files with every kind of tag in one
   file, damaged and untagged files, and checks the whole command, JSON and
   text output, including that control characters in tags never reach the
@@ -90,5 +110,6 @@ All fixtures are synthetic.
 - Writing tags.
 - Decompressing compressed frames, and reading frames such as USER, SYLT,
   ETCO, RVA2 and CHAP beyond the preview.
-- Other tag formats: MP4 atoms, Vorbis comments.
-- Extracting APE cover art.
+- Other tag formats: MP4 atoms, Vorbis comments in Ogg files.
+- Extracting APE cover art, and decoding base64 pictures held in Vorbis comments.
+- Repairing text that is double-encoded or in the wrong encoding.

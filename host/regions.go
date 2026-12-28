@@ -27,9 +27,17 @@ const (
 // lyrics and 9 of "LYRICSEND".
 const maxLyrics1 = 11 + 5100 + 9
 
-// findRegions locates every tag in a file: ID3v2 tags stacked at the start
-// and an APEv2 tag with a header after them, then from the end ID3v1,
-// Enhanced TAG, and in any order appended ID3v2.4, APE and Lyrics3 tags.
+// maxBlocks and maxMetadata bound the walk over FLAC metadata blocks, so a
+// damaged file cannot loop for long or pull its audio into memory.
+const (
+	maxBlocks   = 4096
+	maxMetadata = 64 << 20
+)
+
+// findRegions locates every tag in a file: ID3v2 tags stacked at the start,
+// an APEv2 tag with a header or a FLAC metadata section after them, then from
+// the end ID3v1, Enhanced TAG, and in any order appended ID3v2.4, APE and
+// Lyrics3 tags.
 // It only reads.
 func findRegions(f io.ReaderAt, size int64) (regions []region, notes []string, err error) {
 	at := func(off int64, n int64) ([]byte, error) {
@@ -79,6 +87,27 @@ func findRegions(f io.ReaderAt, size int64) (regions []region, notes []string, e
 			if off+n > size {
 				notes = append(notes, fmt.Sprintf("APE tag at %d runs past the end of the file", off))
 				n = size - off
+			}
+			b, err := at(off, n)
+			if err != nil {
+				return nil, nil, err
+			}
+			regions = append(regions, region{off, b})
+			off += n
+		}
+	}
+	if off+4 <= size {
+		magic, err := at(off, 4)
+		if err != nil {
+			return nil, nil, err
+		}
+		if string(magic) == "fLaC" {
+			n, note, err := flacLength(at, off, size)
+			if err != nil {
+				return nil, nil, err
+			}
+			if note != "" {
+				notes = append(notes, note)
 			}
 			b, err := at(off, n)
 			if err != nil {
@@ -257,7 +286,7 @@ func syncsafeOK(b []byte) bool {
 // readFile finds and parses every tag in one file.
 func readFile(path string) FileResult { return readFileWith(path, false) }
 
-// readFileWith reads every tag in a file, and also the first ID3v2 cover image
+// readFileWith reads every tag in a file, and also the first tag's cover image
 // when cover is set.
 func readFileWith(path string, cover bool) FileResult {
 	res := FileResult{Path: path, Tags: []Tag{}}
@@ -290,9 +319,42 @@ func readFileWith(path string, cover bool) FileResult {
 			return res
 		}
 		res.Tags = append(res.Tags, t)
-		if cover && res.Cover == nil && t.Kind == "id3v2" && t.Clean.Pictures > 0 {
+		if cover && res.Cover == nil && t.Clean.Pictures > 0 {
 			res.Cover = coverOf(r.Bytes)
 		}
 	}
 	return res
+}
+
+// flacLength is how many bytes the FLAC metadata section at off takes, from
+// "fLaC" through the block marked last, reading only the block headers. Block
+// type 127 is invalid and is what an audio frame looks like, so the walk ends
+// with its header.
+func flacLength(at func(off, n int64) ([]byte, error), off, size int64) (n int64, note string, err error) {
+	pos := off + 4
+	for range maxBlocks {
+		if pos+4 > size {
+			break
+		}
+		h, err := at(pos, 4)
+		if err != nil {
+			return 0, "", err
+		}
+		pos += 4
+		if h[0]&0x7F == 127 {
+			return pos - off, "", nil
+		}
+		length := int64(h[1])<<16 | int64(h[2])<<8 | int64(h[3])
+		if pos+length > size {
+			return min(size-off, maxMetadata), fmt.Sprintf("FLAC metadata at %d runs past the end of the file", off), nil
+		}
+		pos += length
+		if pos-off > maxMetadata {
+			return maxMetadata, fmt.Sprintf("FLAC metadata at %d is over %d MB, cut there", off, maxMetadata>>20), nil
+		}
+		if h[0]&0x80 != 0 {
+			return pos - off, "", nil
+		}
+	}
+	return pos - off, fmt.Sprintf("FLAC metadata at %d has no last block", off), nil
 }
