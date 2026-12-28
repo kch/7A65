@@ -380,9 +380,10 @@ Mpeg :: [].{
 			# An info frame counting no frames, as some broken writers leave, says
 			# nothing about the length.
 			Ok({ kind, frames: Known(frames), bytes: counted_bytes, encoder, gap }) if frames > 0 => {
+				# A byte count of 0, as some writers leave, is no count.
 				counted = match counted_bytes {
-					Known(n) => n
-					Missing => bytes
+					Known(n) if n > 0 => n
+					_ => bytes
 				}
 				if bytes > counted + Mpeg.past_margin(counted) return Ok({ header: first, encoder, length: PastInfo({ bytes, info: kind, frames, counted }) })
 				Ok({ header: first, encoder, length: Counted({ info: kind, frames, bytes: counted, gap }) })
@@ -545,6 +546,14 @@ expect {
 	b = info_frame(header_128, 32, tag).concat(frames_128(3))
 	s = Mpeg.stream(b.len(), b, Start)
 	s.map_ok(|x| x.length) == Ok(Sized({ bytes: b.len(), vbr: False }))
+}
+
+# An info frame whose byte count is 0 counts its frames over all the audio.
+expect {
+	tag = "Xing".to_utf8().concat(be32_bytes(3)).concat(be32_bytes(500)).concat(be32_bytes(0))
+	b = info_frame(header_128, 32, tag).concat(frames_128(3))
+	s = Mpeg.stream(200_000, b, Start)
+	s.map_ok(|x| x.length) == Ok(Counted({ info: Xing, frames: 500, bytes: 200_000, gap: Missing }))
 }
 
 # A LAME tag whose CRC doesn't hold still names the encoder, but its delay
