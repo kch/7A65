@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -13,14 +14,14 @@ import (
 
 // palette holds the escape codes for one output; all empty for plain text.
 type palette struct {
-	bold, dim, cyan, green, yellow, red, reset string
+	bold, dim, cyan, green, yellow, red, magenta, blue, reset string
 }
 
 func newPalette(color bool) palette {
 	if !color {
 		return palette{}
 	}
-	return palette{"\x1b[1m", "\x1b[2m", "\x1b[36m", "\x1b[32m", "\x1b[33m", "\x1b[31m", "\x1b[0m"}
+	return palette{"\x1b[1m", "\x1b[2m", "\x1b[36m", "\x1b[32m", "\x1b[33m", "\x1b[31m", "\x1b[35m", "\x1b[34m", "\x1b[0m"}
 }
 
 // render writes one file's tags for a person to read.
@@ -196,7 +197,6 @@ func renderBrief(w io.Writer, r FileResult, color, cover, kitty, terminal bool) 
 	p := newPalette(color)
 	var lines []line
 	add := func(text string, hang int) { lines = append(lines, line{text, hang}) }
-	add(fmt.Sprintf("%s%s%s %s%s%s", p.bold, clean(r.Path), p.reset, p.dim, bytesText(uint64(r.Size)), p.reset), 2)
 	if r.Error != "" {
 		add(fmt.Sprintf("%serror: %s%s", p.red, clean(r.Error), p.reset), 2)
 	} else if len(r.Tags) == 0 {
@@ -209,9 +209,9 @@ func renderBrief(w io.Writer, r FileResult, color, cover, kitty, terminal bool) 
 				break
 			}
 		}
-		field := func(label, value string) {
+		field := func(label, value, color string) {
 			if value != "" {
-				add(fmt.Sprintf("%s%-13s%s %s", p.dim, label, p.reset, clean(value)), 14)
+				add(fmt.Sprintf("%s%-13s%s %s%s%s", p.dim, label, p.reset, color, clean(value), p.reset), 14)
 			}
 		}
 		of := func(n, total *uint64) string {
@@ -224,31 +224,31 @@ func renderBrief(w io.Writer, r FileResult, color, cover, kitty, terminal bool) 
 			return ""
 		}
 		c := main.Clean
-		field("Name", str(c.Title))
-		field("Artist", str(c.Artist))
-		field("Album Artist", str(c.AlbumArtist))
-		field("Album", str(c.Album))
-		field("Grouping", str(c.Grouping))
-		field("Composer", str(c.Composer))
-		field("Genre", strings.Join(c.Genres, ", "))
+		field("Name", str(c.Title), p.bold)
+		field("Artist", str(c.Artist), p.yellow)
+		field("Album Artist", str(c.AlbumArtist), "")
+		field("Album", str(c.Album), "")
+		field("Grouping", str(c.Grouping), "")
+		field("Composer", str(c.Composer), "")
+		field("Genre", strings.Join(c.Genres, ", "), "")
 		if c.Year != nil {
-			field("Year", strconv.FormatUint(*c.Year, 10))
+			field("Year", strconv.FormatUint(*c.Year, 10), "")
 		}
-		field("Track", of(c.Track, c.TrackTotal))
-		field("Disc", of(c.Disc, c.DiscTotal))
+		field("Track", of(c.Track, c.TrackTotal), "")
+		field("Disc", of(c.Disc, c.DiscTotal), "")
 		if c.Compilation != nil && *c.Compilation {
-			field("Compilation", "yes")
+			field("Compilation", "yes", "")
 		}
-		field("BPM", str(c.BPM))
-		field("Comments", str(c.Comment))
+		field("BPM", str(c.BPM), "")
+		field("Comments", str(c.Comment), p.dim)
 		if c.Stars != nil {
-			field("Rating", strings.Repeat("★", int(*c.Stars))+strings.Repeat("☆", 5-int(*c.Stars)))
+			field("Rating", strings.Repeat("★", int(*c.Stars))+strings.Repeat("☆", 5-int(*c.Stars)), p.yellow)
 		}
 		if c.Pictures > 0 {
-			field("Artwork", map[bool]string{true: "1 picture", false: fmt.Sprintf("%d pictures", c.Pictures)}[c.Pictures == 1])
+			field("Artwork", map[bool]string{true: "1 picture", false: fmt.Sprintf("%d pictures", c.Pictures)}[c.Pictures == 1], "")
 		}
 		if c.Lyrics {
-			field("Lyrics", "yes")
+			field("Lyrics", "yes", "")
 		}
 		var names []string
 		for _, t := range r.Tags {
@@ -256,16 +256,23 @@ func renderBrief(w io.Writer, r FileResult, color, cover, kitty, terminal bool) 
 		}
 		add(fmt.Sprintf("%s%s%s", p.dim, strings.Join(names, ", "), p.reset), 0)
 	}
+	dir, base := filepath.Split(clean(r.Path))
+	header := fmt.Sprintf("%s%s%s%s %s%s", p.dim, dir, p.reset+p.dim+p.cyan, base, p.reset+p.dim+bytesText(uint64(r.Size)), p.reset)
 	// Wrapping and covers fit a terminal; written anywhere else, lines stay
 	// whole and no picture escapes go out.
 	cover = cover && terminal
-	width := 0
+	// The path is long, so it gets the full width on a line of its own,
+	// above the cover.
+	full, width := 0, 0
 	if terminal {
 		cols, _, _, _ := winsize()
-		width = cols - 2
+		full, width = cols-2, cols-2
 		if cover {
 			width -= coverCols + 2
 		}
+	}
+	for _, l := range wrap(header, full, 0) {
+		fmt.Fprintln(w, l)
 	}
 	var text []string
 	for _, l := range lines {
