@@ -15,7 +15,7 @@ import (
 	"strings"
 )
 
-const usage = `usage: tags [--json | --color] [--brief [--cover]] [--deep] [-j N] [FILE...]
+const usage = `usage: tags [--json | --color | --check] [--brief [--cover]] [--deep] [-j N] [FILE...]
 
 Shows the tags in music files: title, artist, album, track, genre, cover
 and the rest, as you'd see them in iTunes, plus everything else the file
@@ -30,11 +30,12 @@ file.
   --color   colored text even when piped
   -j N      read N files at once (default 8)
   --deep    also read the whole file for tags in the middle (joined files)
+  --check   print nothing for good files, "FILE: problems" for the rest
   -0        file list on stdin is NUL-separated (found by itself too)
   -h        this help
 
-Exit status: 0 when every file was read (with or without tags), 66 when a
-file can't be opened, 74 when reading one fails, 70 on an internal error, 64
+Exit status: 0 when every file was read (with or without tags), 65 when
+--check found problems, 66 when a file can't be opened, 74 when reading one fails, 70 on an internal error, 64
 for bad usage.
 
 With no FILE, it reads the list of files from stdin, one per line or
@@ -64,7 +65,7 @@ func run(args []string, stdout, stderr io.Writer, terminal bool) int {
 // arguments it reads paths from stdin, when stdin is given.
 func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, terminal bool) int {
 	text := terminal
-	brief, cover, nul, deep := false, false, false, false
+	brief, cover, nul, deep, check := false, false, false, false, false
 	jobs := 8
 	var files []string
 	for i := 0; i < len(args); i++ {
@@ -85,6 +86,8 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, terminal 
 			nul = true
 		case "--deep":
 			deep = true
+		case "--check":
+			check = true
 		case "-j", "--jobs":
 			if i+1 >= len(args) {
 				fmt.Fprintf(stderr, "tags: %s needs a number\n\n%s", a, usage)
@@ -123,6 +126,16 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, terminal 
 	enc := json.NewEncoder(stdout)
 	enc.SetEscapeHTML(false)
 	withCover := terminal && text && brief && cover
+	if check {
+		for _, r := range readAll(files, jobs, false, deep) {
+			status = worse(status, r.exit)
+			if p := r.problems(); len(p) > 0 {
+				status = worse(status, exitDataErr)
+				fmt.Fprintf(stdout, "%s: %s\n", r.Path, strings.Join(p, "; "))
+			}
+		}
+		return status
+	}
 	for i, r := range readAll(files, jobs, withCover, deep) {
 		status = worse(status, r.exit)
 		if text {

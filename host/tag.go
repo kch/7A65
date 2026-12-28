@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 // FileResult is everything read from one file. Each tag keeps the JSON the
@@ -23,15 +24,16 @@ type FileResult struct {
 const (
 	exitOK       = 0
 	exitUsage    = 64 // bad arguments
+	exitDataErr  = 65 // --check found problems in a file
 	exitNoInput  = 66 // a file can't be opened: missing, no permission, not a regular file
 	exitSoftware = 70 // the parser misbehaved; a Roc crash also exits 70
 	exitIOErr    = 74 // reading a file failed partway
 )
 
 // worse is the more serious of two exit statuses: a parser fault over a
-// read error over a file that couldn't be opened.
+// read error over a file that couldn't be opened over problems found.
 func worse(a, b int) int {
-	rank := map[int]int{exitOK: 0, exitNoInput: 1, exitIOErr: 2, exitSoftware: 3}
+	rank := map[int]int{exitOK: 0, exitDataErr: 1, exitNoInput: 2, exitIOErr: 3, exitSoftware: 4}
 	if rank[b] > rank[a] {
 		return b
 	}
@@ -140,4 +142,35 @@ func (t Tag) MarshalJSON() ([]byte, error) {
 		out = append(out, ',')
 	}
 	return append(out, t.raw[1:]...), nil
+}
+
+// problems lists what is wrong with a file, for --check: a read error, notes
+// about tags that run past their space, tag and frame warnings, and clean
+// fields that held unusable values. Notes that only say where a tag was found
+// are not problems.
+func (r FileResult) problems() []string {
+	if r.Error != "" {
+		return []string{r.Error}
+	}
+	var out []string
+	for _, n := range r.Notes {
+		if !strings.Contains(n, " follows ") && !strings.Contains(n, "in the middle of the file") {
+			out = append(out, n)
+		}
+	}
+	for _, t := range r.Tags {
+		name := tagName(t)
+		for _, w := range t.Warnings {
+			out = append(out, name+": "+w)
+		}
+		for _, f := range t.Frames {
+			for _, w := range f.Warnings {
+				out = append(out, name+" "+f.ID+": "+w)
+			}
+		}
+		for _, bad := range t.Clean.Invalid {
+			out = append(out, fmt.Sprintf("%s: %s %q is %s", name, bad.Field, bad.Raw, invalidNote(bad.Field)))
+		}
+	}
+	return out
 }

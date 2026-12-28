@@ -545,3 +545,23 @@ func TestTagsOffTheUsualPlaces(t *testing.T) {
 		t.Errorf("with --deep: %s, notes %q", got, deep.Notes)
 	}
 }
+
+// --check prints nothing for a good file and one line for a bad one, and
+// exits 65 when it found problems.
+func TestCheck(t *testing.T) {
+	good := writeFile(t, "good.mp3", v23Tag(frame23("TIT2", text("Fine"))), []byte{0xFF, 0xFB, 0x90, 0})
+	bad := writeFile(t, "bad.mp3", v23Tag(frame23("TYER", text("2006 / 2016"))), []byte{0xFF, 0xFB, 0x90, 0})
+	var out, errs bytes.Buffer
+	if code := run([]string{"--check", good}, &out, &errs, false); code != 0 || out.Len() != 0 {
+		t.Errorf("good file: exit %d, output %q", code, out.String())
+	}
+	out.Reset()
+	code := run([]string{"--check", good, bad}, &out, &errs, false)
+	if code != exitDataErr || strings.Count(out.String(), "\n") != 1 || !strings.HasPrefix(out.String(), bad+": ") || !strings.Contains(out.String(), "2006 / 2016") {
+		t.Errorf("bad file: exit %d, output %q", code, out.String())
+	}
+	out.Reset()
+	if code := run([]string{"--check", filepath.Join(t.TempDir(), "gone.mp3")}, &out, &errs, false); code != exitNoInput || out.Len() == 0 {
+		t.Errorf("missing file: exit %d, output %q", code, out.String())
+	}
+}
