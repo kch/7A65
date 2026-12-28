@@ -120,17 +120,19 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, terminal 
 			files = append(files, a)
 		}
 	}
-	if len(files) == 0 && stdin != nil {
+	if len(files) == 0 && stdin == nil {
+		fmt.Fprint(stderr, usage)
+		return exitUsage
+	}
+	// An empty list on stdin, as from a search that found nothing, is no
+	// files to read, not a usage error.
+	if len(files) == 0 {
 		listed, err := io.ReadAll(stdin)
 		if err != nil {
 			fmt.Fprintf(stderr, "tags: reading the file list: %v\n", err)
 			return exitIOErr
 		}
 		files = pathList(listed, nul)
-	}
-	if len(files) == 0 {
-		fmt.Fprint(stderr, usage)
-		return exitUsage
 	}
 	status := 0
 	enc := json.NewEncoder(stdout)

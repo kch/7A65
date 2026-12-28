@@ -547,6 +547,13 @@ func TestStdinList(t *testing.T) {
 	if got := pathList([]byte("a\r\nb\n\n"), false); !slices.Equal(got, []string{"a", "b"}) {
 		t.Errorf("pathList: %q", got)
 	}
+	// An empty list, as from a search that matched nothing, prints nothing.
+	for _, args := range [][]string{{"--json"}, {"--text"}, {"--check"}} {
+		var out, errs bytes.Buffer
+		if code := runWith(args, strings.NewReader(""), &out, &errs, false); code != 0 || out.Len() != 0 || errs.Len() != 0 {
+			t.Errorf("%v with an empty list: exit %d, stdout %q, stderr %q", args, code, out.String(), errs.String())
+		}
+	}
 }
 
 // Tags the reader finds past the obvious places: a stacked tag after a gap,
