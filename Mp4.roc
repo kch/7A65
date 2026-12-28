@@ -490,8 +490,8 @@ be32_bytes = |n| [n // 16777216, (n // 65536) % 256, (n // 256) % 256, n % 256].
 box : List(U8), List(U8) -> List(U8)
 box = |kind, body| be32_bytes(body.len() + 8).concat(kind).concat(body)
 
-data : U64, List(U8) -> List(U8)
-data = |code, value| box("data".to_utf8(), [0, 0, 0, code.to_u8_wrap(), 0, 0, 0, 0].concat(value))
+data_box : U64, List(U8) -> List(U8)
+data_box = |code, value| box("data".to_utf8(), [0, 0, 0, code.to_u8_wrap(), 0, 0, 0, 0].concat(value))
 
 ## An iTunes item type: 0xA9 then three letters.
 c : Str -> List(U8)
@@ -509,22 +509,22 @@ moov_with = |items| {
 # Every common item, a free-form item, and a cover.
 expect {
 	items =
-		box(c("nam"), data(1, "Sample Title".to_utf8()))
-			.concat(box(c("ART"), data(1, "Some Band".to_utf8())))
-			.concat(box("aART".to_utf8(), data(1, "Various".to_utf8())))
-			.concat(box(c("alb"), data(1, "Record".to_utf8())))
-			.concat(box(c("grp"), data(1, "Set".to_utf8())))
-			.concat(box(c("wrt"), data(1, "Writer".to_utf8())))
-			.concat(box(c("day"), data(1, "2009-03-30T07:00:00Z".to_utf8())))
-			.concat(box("trkn".to_utf8(), data(0, [0, 0, 0, 3, 0, 12, 0, 0])))
-			.concat(box("disk".to_utf8(), data(0, [0, 0, 0, 1, 0, 2])))
-			.concat(box("tmpo".to_utf8(), data(21, [0, 120])))
-			.concat(box("cpil".to_utf8(), data(21, [1])))
-			.concat(box("gnre".to_utf8(), data(0, [0, 18])))
-			.concat(box(c("cmt"), data(1, "a note".to_utf8())))
-			.concat(box(c("lyr"), data(1, "la la".to_utf8())))
-			.concat(box("covr".to_utf8(), data(13, [0xFF, 0xD8, 1, 2]).concat(data(14, [0x89, 0x50, 0x4E, 0x47]))))
-			.concat(box("----".to_utf8(), box("mean".to_utf8(), [0, 0, 0, 0].concat("com.apple.iTunes".to_utf8())).concat(box("name".to_utf8(), [0, 0, 0, 0].concat("iTunNORM".to_utf8()))).concat(data(1, " 0000".to_utf8()))))
+		box(c("nam"), data_box(1, "Sample Title".to_utf8()))
+			.concat(box(c("ART"), data_box(1, "Some Band".to_utf8())))
+			.concat(box("aART".to_utf8(), data_box(1, "Various".to_utf8())))
+			.concat(box(c("alb"), data_box(1, "Record".to_utf8())))
+			.concat(box(c("grp"), data_box(1, "Set".to_utf8())))
+			.concat(box(c("wrt"), data_box(1, "Writer".to_utf8())))
+			.concat(box(c("day"), data_box(1, "2009-03-30T07:00:00Z".to_utf8())))
+			.concat(box("trkn".to_utf8(), data_box(0, [0, 0, 0, 3, 0, 12, 0, 0])))
+			.concat(box("disk".to_utf8(), data_box(0, [0, 0, 0, 1, 0, 2])))
+			.concat(box("tmpo".to_utf8(), data_box(21, [0, 120])))
+			.concat(box("cpil".to_utf8(), data_box(21, [1])))
+			.concat(box("gnre".to_utf8(), data_box(0, [0, 18])))
+			.concat(box(c("cmt"), data_box(1, "a note".to_utf8())))
+			.concat(box(c("lyr"), data_box(1, "la la".to_utf8())))
+			.concat(box("covr".to_utf8(), data_box(13, [0xFF, 0xD8, 1, 2]).concat(data_box(14, [0x89, 0x50, 0x4E, 0x47]))))
+			.concat(box("----".to_utf8(), box("mean".to_utf8(), [0, 0, 0, 0].concat("com.apple.iTunes".to_utf8())).concat(box("name".to_utf8(), [0, 0, 0, 0].concat("iTunNORM".to_utf8()))).concat(data_box(1, " 0000".to_utf8()))))
 	t = Mp4.read(moov_with(items))
 	k = t.clean
 	t.kind == Mp4
@@ -555,13 +555,13 @@ expect {
 # big-endian. Numbers, pairs, comments and items mixing types carry none.
 expect {
 	items =
-		box(c("nam"), data(1, "T".to_utf8()))
-			.concat(box(c("ART"), data(2, [0, 0x41])))
-			.concat(box("tmpo".to_utf8(), data(21, [0, 120])))
-			.concat(box("trkn".to_utf8(), data(0, [0, 0, 0, 3, 0, 12, 0, 0])))
-			.concat(box(c("cmt"), data(1, "a note".to_utf8())))
-			.concat(box(c("alb"), data(1, "A".to_utf8()).concat(data(2, [0, 0x42]))))
-			.concat(box("----".to_utf8(), box("mean".to_utf8(), [0, 0, 0, 0].concat("com.apple.iTunes".to_utf8())).concat(box("name".to_utf8(), [0, 0, 0, 0].concat("MOOD".to_utf8()))).concat(data(1, "calm".to_utf8()))))
+		box(c("nam"), data_box(1, "T".to_utf8()))
+			.concat(box(c("ART"), data_box(2, [0, 0x41])))
+			.concat(box("tmpo".to_utf8(), data_box(21, [0, 120])))
+			.concat(box("trkn".to_utf8(), data_box(0, [0, 0, 0, 3, 0, 12, 0, 0])))
+			.concat(box(c("cmt"), data_box(1, "a note".to_utf8())))
+			.concat(box(c("alb"), data_box(1, "A".to_utf8()).concat(data_box(2, [0, 0x42]))))
+			.concat(box("----".to_utf8(), box("mean".to_utf8(), [0, 0, 0, 0].concat("com.apple.iTunes".to_utf8())).concat(box("name".to_utf8(), [0, 0, 0, 0].concat("MOOD".to_utf8()))).concat(data_box(1, "calm".to_utf8()))))
 	t = Mp4.read(moov_with(items))
 	t.frames.map(|f| f.encoding) == [Known(Utf8), Known(Utf16Be), Missing, Missing, Missing, Missing, Known(Utf8)]
 		and t.frames.map(|f| f.body).get(1) == Ok(Text([Model.plain("A")]))
@@ -571,10 +571,10 @@ expect {
 # a free-form key.
 expect {
 	items =
-		box(c("nam"), data(1, "T".to_utf8()))
-			.concat(box("gnre".to_utf8(), data(0, [0, 18])))
-			.concat(box("covr".to_utf8(), data(14, [0x89, 0x50, 0x4E, 0x47, 9])))
-			.concat(box("----".to_utf8(), box("mean".to_utf8(), [0, 0, 0, 0].concat("com.apple.iTunes".to_utf8())).concat(box("name".to_utf8(), [0, 0, 0, 0].concat("initialkey".to_utf8()))).concat(data(1, "Am".to_utf8()))))
+		box(c("nam"), data_box(1, "T".to_utf8()))
+			.concat(box("gnre".to_utf8(), data_box(0, [0, 18])))
+			.concat(box("covr".to_utf8(), data_box(14, [0x89, 0x50, 0x4E, 0x47, 9])))
+			.concat(box("----".to_utf8(), box("mean".to_utf8(), [0, 0, 0, 0].concat("com.apple.iTunes".to_utf8())).concat(box("name".to_utf8(), [0, 0, 0, 0].concat("initialkey".to_utf8()))).concat(data_box(1, "Am".to_utf8()))))
 	t = Mp4.read(moov_with(items))
 	bodies = t.frames.map(|f| f.body)
 	ids = t.frames.map(|f| f.id)
@@ -590,7 +590,7 @@ expect {
 # QuickTime-style meta, with no version and flags before hdlr.
 expect {
 	hdlr = box("hdlr".to_utf8(), List.repeat(0, 25))
-	meta = box("meta".to_utf8(), hdlr.concat(box("ilst".to_utf8(), box(c("nam"), data(1, "Q".to_utf8())))))
+	meta = box("meta".to_utf8(), hdlr.concat(box("ilst".to_utf8(), box(c("nam"), data_box(1, "Q".to_utf8())))))
 	moov = box("moov".to_utf8(), box("udta".to_utf8(), meta))
 	t = Mp4.read(moov)
 	t.flags == ["quicktime-meta"] and t.clean.title == Known("Q") and t.warnings == []
@@ -601,11 +601,11 @@ expect {
 expect {
 	items =
 		box("NITR".to_utf8(), box("NTKB".to_utf8(), [1, 2]))
-			.concat(box("tmpo".to_utf8(), data(21, [0, 90]).concat(data(21, [0, 91]))))
-			.concat(box(c("nam"), data(1, "Padded".to_utf8().concat([0, 0, 0]))))
-			.concat(box("trkn".to_utf8(), data(0, [0, 0, 0, 5])))
-			.concat(box("disk".to_utf8(), data(1, "2/3".to_utf8())))
-			.concat(box("gnre".to_utf8(), data(0, [0, 250])))
+			.concat(box("tmpo".to_utf8(), data_box(21, [0, 90]).concat(data_box(21, [0, 91]))))
+			.concat(box(c("nam"), data_box(1, "Padded".to_utf8().concat([0, 0, 0]))))
+			.concat(box("trkn".to_utf8(), data_box(0, [0, 0, 0, 5])))
+			.concat(box("disk".to_utf8(), data_box(1, "2/3".to_utf8())))
+			.concat(box("gnre".to_utf8(), data_box(0, [0, 250])))
 	t = Mp4.read(moov_with(items))
 	w = t.frames.map(|f| f.warnings)
 	k = t.clean
@@ -626,7 +626,7 @@ expect {
 
 # A broken item size ends the ilst with a warning; items before it are kept.
 expect {
-	good = box(c("nam"), data(1, "Kept".to_utf8()))
+	good = box(c("nam"), data_box(1, "Kept".to_utf8()))
 	broken = be32_bytes(5000).concat(c("ART")).concat([0, 0, 0, 0])
 	t = Mp4.read(moov_with(good.concat(broken)))
 	t.clean.title == Known("Kept") and t.clean.artist == Missing and t.warnings.len() == 1
@@ -647,8 +647,8 @@ expect Mp4.read(box("moov".to_utf8(), [0xFF, 0xFF])).warnings != []
 # Text that is all NULs reads as empty, and each cover carries its own format.
 expect {
 	items =
-		box("gspu".to_utf8(), data(1, [0, 0, 0]))
-			.concat(box("covr".to_utf8(), data(13, [0xFF, 0xD8]).concat(data(14, [0x89, 0x50, 0x4E, 0x47]))))
+		box("gspu".to_utf8(), data_box(1, [0, 0, 0]))
+			.concat(box("covr".to_utf8(), data_box(13, [0xFF, 0xD8]).concat(data_box(14, [0x89, 0x50, 0x4E, 0x47]))))
 	t = Mp4.read(moov_with(items))
 	t.frames.map(|f| f.flags) == [["utf-8"], ["jpeg"], ["png"]]
 		and t.frames.map(|f| f.body).get(0) == Ok(Text([Model.plain("")]))
