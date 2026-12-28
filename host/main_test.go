@@ -269,6 +269,33 @@ func TestJSONKeepsParserFields(t *testing.T) {
 	}
 }
 
+// Text values are objects: a plain value holds its text, a repaired one also
+// the declared reading, the stored bytes in hex and the fix. Frames of text
+// name the encoding their format declares.
+func TestTextValueJSON(t *testing.T) {
+	// "BrÃ¼xsel": UTF-8 encoded twice, in a UTF-8 (encoding 3) text frame.
+	double := append([]byte{3}, "Br\xc3\x83\xc2\xbcxsel"...)
+	path := writeFile(t, "v.mp3", v24Appended(frame24("TIT2", text("Jardin")), frame24("TPE1", double)), v1("V1 Title", 4, 17))
+	var out bytes.Buffer
+	run([]string{"--json", path}, &out, &out, false)
+	line := out.String()
+	for _, want := range []string{
+		`"type":"text","encoding":"latin-1","values":[{"text":"Jardin"}]`,
+		`"type":"text","encoding":"utf-8","values":[{"text":"Brüxsel","stored":"BrÃ¼xsel","bytes":"4272c383c2bc7873656c","fix":"double-encoded-utf8"}]`,
+		`"id":"title","size":0,"flags":[],"warnings":[],"type":"field","encoding":"latin-1","values":[{"text":"V1 Title"}]`,
+		`"id":"track","size":0,"flags":[],"warnings":[],"type":"field","values":[{"text":"4"}]`,
+	} {
+		if !strings.Contains(line, want) {
+			t.Errorf("JSON lacks %s:\n%s", want, line)
+		}
+	}
+	f := runJSON(t, path)[0].Tags[0].Frames[1]
+	want := TextValue{Text: "Brüxsel", Stored: "BrÃ¼xsel", Bytes: "4272c383c2bc7873656c", Fix: "double-encoded-utf8"}
+	if f.Encoding != "utf-8" || len(f.Values) != 1 || f.Values[0] != want {
+		t.Errorf("decoded frame: %+v", f)
+	}
+}
+
 func TestTextOutput(t *testing.T) {
 	path := writeFile(t, "t.mp3", v23Tag(
 		frame23("TIT2", text("Plain \x1b[31mTitle")),

@@ -67,7 +67,7 @@ Flac :: [].{
 	block_frames : Block -> List(Model.Frame)
 	block_frames = |b| {
 		short = Model.texts_if([(b.len > b.room, "block says ${b.len.to_str()} bytes, ${b.room.to_str()} left in the metadata")])
-		frame = |warnings, body| { id: Flac.block_name(b.kind), size: b.len, flags: [], warnings: short.concat(warnings), body }
+		frame = |warnings, body| { id: Flac.block_name(b.kind), size: b.len, flags: [], warnings: short.concat(warnings), encoding: Missing, body }
 		match b.kind {
 			0 => {
 				info = Flac.read_streaminfo(b.data)
@@ -77,7 +77,7 @@ Flac :: [].{
 			2 => [frame([], Unknown({ preview: Flac.peek(b.data.take_first(4)) }))]
 			4 => {
 				block = Flac.read_comments(b.data)
-				[frame(block.warnings, Text([Model.plain(block.vendor)]))].concat(block.comments.map(|c| c.frame))
+				[{ ..frame(block.warnings, Text([Model.plain(block.vendor)])), encoding: Known(Utf8) }].concat(block.comments.map(|c| c.frame))
 			}
 			6 => {
 				pic = Flac.read_picture(b.data)
@@ -160,15 +160,15 @@ Flac :: [].{
 		upper = key.text.with_ascii_uppercased()
 		bad = if (key.ok and value.ok) [] else ["invalid UTF-8"]
 		picture = upper == "COVERART" or upper == "METADATA_BLOCK_PICTURE"
-		body =
+		(body, encoding) =
 			if (picture)
-				Unknown({ preview: "base64 picture, not decoded" })
+				(Unknown({ preview: "base64 picture, not decoded" }), Missing)
 			else
-				Text([Model.plain(value.text)])
+				(Text([Model.plain(value.text)]), Known(Utf8))
 		{
 			key: upper,
 			value: if (picture) "" else value.text.trim(),
-			frame: { id: key.text, size: len, flags: [], warnings: cut.concat(split.warnings).concat(bad), body },
+			frame: { id: key.text, size: len, flags: [], warnings: cut.concat(split.warnings).concat(bad), encoding, body },
 		}
 	}
 
@@ -372,6 +372,8 @@ expect {
 		and rated == (4, 80)
 		and c.pictures == 1
 		and c.lyrics
+		and t.frames.map(|f| (f.id, f.encoding)).take_first(3) == [("STREAMINFO", Missing), ("VORBIS_COMMENT", Known(Utf8)), ("title", Known(Utf8))]
+		and t.frames.map(|f| (f.id, f.encoding)).take_last(2) == [("PICTURE", Missing), ("PADDING", Missing)]
 }
 
 expect {

@@ -179,7 +179,8 @@ Id3 :: [].{
 	read_frame : U8, Str, U64, U8, U8, List(U8), Bool -> Model.Frame
 	read_frame = |major, id, size, f1, f2, data, tag_unsync| match major {
 		2 => {
-			{ id, size, flags: [], warnings: [], body: Id3.read_body(major, id, data) }
+			got = Id3.read_body(major, id, data)
+			{ id, size, flags: [], warnings: [], encoding: got.encoding, body: got.body }
 		}
 		3 => Id3.read_v23_frame(id, size, f1, f2, data)
 		_ => Id3.read_v24_frame(id, size, f1, f2, data, tag_unsync)
@@ -199,12 +200,12 @@ Id3 :: [].{
 			(grouped, "grouped"),
 		])
 		skip = (if (compressed) 4 else 0) + (if (encrypted) 1 else 0) + (if (grouped) 1 else 0)
-		body = match (encrypted, compressed) {
-			(True, _) => Encrypted
-			(_, True) => Compressed({ decompressed: Known(Bytes.be32(data, 0)), data: data.drop_first(skip) })
+		got = match (encrypted, compressed) {
+			(True, _) => { body: Encrypted, encoding: Missing }
+			(_, True) => { body: Compressed({ decompressed: Known(Bytes.be32(data, 0)), data: data.drop_first(skip) }), encoding: Missing }
 			_ => Id3.read_body(3, id, data.drop_first(skip))
 		}
-		{ id, size, flags, warnings: [], body }
+		{ id, size, flags, warnings: [], encoding: got.encoding, body: got.body }
 	}
 
 	read_v24_frame : Str, U64, U8, U8, List(U8), Bool -> Model.Frame
@@ -233,13 +234,13 @@ Id3 :: [].{
 		payload = if (flagged and !raw_anyway) Id3.resync(stored) else stored
 		# The data length indicator, when given, is the size once decompressed.
 		declared = if (length_given) Known(Id3.syncsafe(data, skip - 4)) else Missing
-		body = match (encrypted, compressed) {
-			(True, _) => Encrypted
-			(_, True) => Compressed({ decompressed: declared, data: payload })
+		got = match (encrypted, compressed) {
+			(True, _) => { body: Encrypted, encoding: Missing }
+			(_, True) => { body: Compressed({ decompressed: declared, data: payload }), encoding: Missing }
 			_ => Id3.read_body(4, id, payload)
 		}
 		warnings = Model.texts_if([(raw_anyway, "unsynchronization flag set, but the data was written raw; read as stored")])
-		{ id, size, flags, warnings, body }
+		{ id, size, flags, warnings, encoding: got.encoding, body: got.body }
 	}
 
 	## A text frame's body read with its values checked and repaired; Err for
@@ -298,10 +299,27 @@ Id3 :: [].{
 	looks_unsynchronized : List(U8) -> Bool
 	looks_unsynchronized = |b| !List.map2(b, b.drop_first(1), |prev, x| prev == 0xFF and x >= 0xE0).contains(True)
 
-	## The body of one frame, by what the frame ID says it holds.
-	read_body : U8, Str, List(U8) -> Model.Body
+	## The body of one frame, by what the frame ID says it holds, and for a
+	## frame of text values the encoding its first byte declares.
+	read_body : U8, Str, List(U8) -> { body : Model.Body, encoding : Model.Opt(Model.TextEncoding) }
 	read_body = |major, raw_id, d| {
-		Id3.repaired_body(major, raw_id, d) ?? Id3.plain_body(major, raw_id, d)
+		body = Id3.repaired_body(major, raw_id, d) ?? Id3.plain_body(major, raw_id, d)
+		encoding = match body {
+			Text(_) | UserText(_) => Id3.declared_encoding(d)
+			_ => Missing
+		}
+		{ body, encoding }
+	}
+
+	## The encoding a frame's first byte names: 0 Latin-1, 1 UTF-16 with a
+	## byte order mark, 2 UTF-16BE, 3 UTF-8. Any other byte names none.
+	declared_encoding : List(U8) -> Model.Opt(Model.TextEncoding)
+	declared_encoding = |d| match d {
+		[0, ..] => Known(Latin1)
+		[1, ..] => Known(Utf16)
+		[2, ..] => Known(Utf16Be)
+		[3, ..] => Known(Utf8)
+		_ => Missing
 	}
 
 	## The body of a frame that holds no text needing repair.
@@ -375,7 +393,7 @@ Id3 :: [].{
 		track = Bytes.byte(b, 126).to_u64()
 		genre_number = Bytes.byte(b, 127).to_u64()
 		genre = if (genre_number == 255) "" else Names.genre(genre_number) ?? ""
-		plain = |id, value| { id, size: 0, flags: [], warnings: [], body: Field(Model.plain(value)) }
+		plain = |id, value| { id, size: 0, flags: [], warnings: [], encoding: Missing, body: Field(Model.plain(value)) }
 		frames =
 			[Id3.v1_frame("title", title), Id3.v1_frame("artist", artist), Id3.v1_frame("album", album), Id3.v1_frame("year", year), Id3.v1_frame("comment", comment)]
 				.concat(if (v11) [plain("track", track.to_str())] else [])
@@ -416,7 +434,7 @@ Id3 :: [].{
 		genre = Id3.v1_text(b, 185, 30)
 		start = Id3.v1_text(b, 215, 6)
 		end = Id3.v1_text(b, 221, 6)
-		plain = |id, value| { id, size: 0, flags: [], warnings: [], body: Field(Model.plain(value)) }
+		plain = |id, value| { id, size: 0, flags: [], warnings: [], encoding: Missing, body: Field(Model.plain(value)) }
 		{
 			kind: EnhancedTag,
 			size: b.len(),
@@ -497,9 +515,10 @@ Id3 :: [].{
 		Err(_) => []
 	}
 
-	## A frame for one fixed text field, with its repair.
+	## A frame for one fixed text field, with its repair. The format says
+	## Latin-1.
 	v1_frame : Str, Model.TextValue -> Model.Frame
-	v1_frame = |id, t| { id, size: 0, flags: [], warnings: [], body: Field(t) }
+	v1_frame = |id, t| { id, size: 0, flags: [], warnings: [], encoding: Known(Latin1), body: Field(t) }
 
 	## The clean value of one fixed text field: missing when empty, fixed when
 	## repaired.
@@ -862,7 +881,7 @@ expect {
 		and Model.date_text(c) == Known("1999-12-24")
 		and Model.clean_year(c) == Known(1999)
 		and c.rating == Known(Popm(196))
-		and (t.frames.get(9) ?? { id: "", size: 0, flags: [], warnings: [], body: Encrypted }).body == Picture({ mime: "image/png", kind: 3, desc: "front", size: 4, data: [1, 2, 3, 4] })
+		and (t.frames.get(9) ?? { id: "", size: 0, flags: [], warnings: [], encoding: Missing, body: Encrypted }).body == Picture({ mime: "image/png", kind: 3, desc: "front", size: 4, data: [1, 2, 3, 4] })
 		and t.clean.pictures == 1
 }
 
@@ -880,7 +899,7 @@ expect {
 	size = frames.len()
 	tag = [0x49, 0x44, 0x33, 4, 0, 0].concat(ss(size)).concat(frames)
 	t = Id3.read(tag)
-	txxx = (t.frames.get(3) ?? { id: "", size: 0, flags: [], warnings: [], body: Encrypted })
+	txxx = (t.frames.get(3) ?? { id: "", size: 0, flags: [], warnings: [], encoding: Missing, body: Encrypted })
 	t.kind == Id3v2({ major: 4, revision: 0 })
 		and t.clean.artist == Known("One; Two")
 		and Model.date_text(t.clean) == Known("2001-02-03")
@@ -914,7 +933,7 @@ expect {
 	frames = "TIT2".to_utf8().concat([0, 0, 0, 200, 0, 0, 0]).concat("Cut".to_utf8())
 	tag = [0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames)
 	t = Id3.read(tag)
-	f = (t.frames.get(0) ?? { id: "", size: 0, flags: [], warnings: [], body: Encrypted })
+	f = (t.frames.get(0) ?? { id: "", size: 0, flags: [], warnings: [], encoding: Missing, body: Encrypted })
 	f.warnings != [] and t.clean.title == Known("Cut")
 }
 
@@ -1034,6 +1053,32 @@ expect {
 		Ok(f) => f.body == Field({ text: "Moi\u(2026)", repair: Known({ stored: "Moi\u(85)", bytes: [0x4D, 0x6F, 0x69, 0x85], how: Windows1252AsLatin1 }) })
 		Err(_) => False
 	}
+}
+
+# Text frames carry the encoding their first byte declares; other frames, and
+# a byte that names no encoding, carry none.
+expect {
+	frame = |id, body| id.to_utf8().concat([0, 0, 0, body.len().to_u8_wrap(), 0, 0]).concat(body)
+	frames =
+		frame("TIT2", [0].concat("a".to_utf8()))
+			.concat(frame("TPE1", [1, 0xFF, 0xFE, 0x61, 0]))
+			.concat(frame("TALB", [2, 0, 0x61]))
+			.concat(frame("TCON", [3].concat("a".to_utf8())))
+			.concat(frame("TXXX", [3].concat("d".to_utf8()).concat([0]).concat("a".to_utf8())))
+			.concat(frame("TCOM", [7].concat("a".to_utf8())))
+			.concat(frame("COMM", [0].concat("eng".to_utf8()).concat([0]).concat("a".to_utf8())))
+			.concat(frame("WOAR", "http://example.org".to_utf8()))
+	t = Id3.read([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames))
+	t.frames.map(|f| f.encoding) == [Known(Latin1), Known(Utf16), Known(Utf16Be), Known(Utf8), Known(Utf8), Missing, Missing, Missing]
+}
+
+# ID3v1 and Enhanced TAG text fields are Latin-1; the track, genre and speed,
+# stored as numbers, carry no encoding.
+expect {
+	v1 = Id3.read("TAG".to_utf8().concat(List.repeat(0, 30 + 30 + 30 + 4 + 28)).concat([0, 7, 17]))
+	enhanced = Id3.read("TAG+".to_utf8().concat(List.repeat(0, 223)))
+	v1.frames.map(|f| (f.id, f.encoding)) == [("title", Known(Latin1)), ("artist", Known(Latin1)), ("album", Known(Latin1)), ("year", Known(Latin1)), ("comment", Known(Latin1)), ("track", Missing), ("genre", Missing)]
+		and enhanced.frames.map(|f| f.encoding) == [Known(Latin1), Known(Latin1), Known(Latin1), Missing, Known(Latin1), Known(Latin1), Known(Latin1)]
 }
 
 # With GRP1 (iTunes 12.5 and later) TIT1 is the work; without it, the grouping.

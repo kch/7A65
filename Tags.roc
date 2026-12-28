@@ -45,7 +45,7 @@ Tags :: [].{
 	repair_utf8 : Model.Tag -> Model.Tag
 	repair_utf8 = |t| {
 		frame_fixed = |f| match f.body {
-			Text(values) => { ..f, body: Text(values.map(Tags.undo_double_utf8)) }
+			Text(values) => { ..f, body: Text(values.map(|v| Tags.undo_double_utf8(v, f.encoding))) }
 			_ => f
 		}
 		field = |fld| match fld {
@@ -75,12 +75,20 @@ Tags :: [].{
 	}
 
 	## A text value with UTF-8 encoded twice undone, the repair recorded.
-	## Only text whose every character is below 0x100 is undone, so these
-	## readers' stored bytes are the text's UTF-8.
-	undo_double_utf8 : Model.TextValue -> Model.TextValue
-	undo_double_utf8 = |v| match Bytes.undo_double_utf8(v.text) {
-		Ok(fixed) => { text: fixed, repair: Known({ stored: v.text, bytes: v.text.to_utf8(), how: DoubleEncodedUtf8 }) }
+	undo_double_utf8 : Model.TextValue, Model.Opt(Model.TextEncoding) -> Model.TextValue
+	undo_double_utf8 = |v, encoding| match Bytes.undo_double_utf8(v.text) {
+		Ok(fixed) => { text: fixed, repair: Known({ stored: v.text, bytes: Tags.stored_bytes(v.text, encoding), how: DoubleEncodedUtf8 }) }
 		Err(_) => v
+	}
+
+	## The bytes that text in the frame's encoding was read from. Only text
+	## whose every character is below 0x100 is undone, read from valid UTF-8
+	## or UTF-16BE, so each character was stored as its UTF-8 or as one
+	## 16-bit unit.
+	stored_bytes : Str, Model.Opt(Model.TextEncoding) -> List(U8)
+	stored_bytes = |text, encoding| match (encoding, Bytes.latin1_bytes(text)) {
+		(Known(Utf16Be), Ok(units)) => units.join_map(|x| [0, x])
+		_ => text.to_utf8()
 	}
 
 	## The typed tag for a region, picked by the magic it starts with.
@@ -142,7 +150,12 @@ Tags :: [].{
 			("flags", JsonOut.strs(f.flags)),
 			("warnings", JsonOut.strs(f.warnings)),
 		]
-		JsonOut.obj(base.concat(Tags.body_pairs(f.body)))
+		(kind, fields) = Tags.body_pairs(f.body)
+		encoding = match f.encoding {
+			Known(e) => [("encoding", JsonOut.str(Model.encoding_name(e)))]
+			Missing => []
+		}
+		JsonOut.obj(base.append(("type", JsonOut.str(kind))).concat(encoding).concat(fields))
 	}
 
 	## One text value: its text, and when it was repaired, the declared
@@ -160,34 +173,39 @@ Tags :: [].{
 	values_json : List(Model.TextValue) -> Str
 	values_json = |values| JsonOut.arr(values.map(Tags.value_json))
 
-	body_pairs : Model.Body -> List((Str, Str))
+	## A body's type name, as the JSON writes it, and its fields.
+	body_pairs : Model.Body -> (Str, List((Str, Str)))
 	body_pairs = |body| match body {
-		Text(vs) => [("type", JsonOut.str("text")), ("values", Tags.values_json(vs))]
-		UserText({ desc, values }) => [("type", JsonOut.str("user-text")), ("desc", JsonOut.str(desc)), ("values", Tags.values_json(values))]
-		Comment(n) => [("type", JsonOut.str("comment")), ("lang", JsonOut.str(n.lang)), ("desc", JsonOut.str(n.desc)), ("text", JsonOut.str(n.text))]
-		Lyrics(n) => [("type", JsonOut.str("lyrics")), ("lang", JsonOut.str(n.lang)), ("desc", JsonOut.str(n.desc)), ("text", JsonOut.str(n.text))]
-		Picture(p) => [
-			("type", JsonOut.str("picture")),
-			("mime", JsonOut.str(p.mime)),
-			("picture_type", JsonOut.num(p.kind.to_u64())),
-			("picture_name", JsonOut.str(Names.picture(p.kind))),
-			("desc", JsonOut.str(p.desc)),
-			("data_size", JsonOut.num(p.size)),
-		]
-		Url(u) => [("type", JsonOut.str("url")), ("url", JsonOut.str(u))]
-		UserUrl({ desc, url }) => [("type", JsonOut.str("user-url")), ("desc", JsonOut.str(desc)), ("url", JsonOut.str(url))]
-		Popularimeter(p) => [("type", JsonOut.str("popularimeter")), ("email", JsonOut.str(p.email)), ("rating", JsonOut.num(p.rating.to_u64())), ("count", JsonOut.num(p.count))]
-		Owned(o) => [("type", JsonOut.str("owned")), ("owner", JsonOut.str(o.owner)), ("data_size", JsonOut.num(o.size)), ("preview", JsonOut.str(o.preview))]
-		Object(o) => [("type", JsonOut.str("object")), ("mime", JsonOut.str(o.mime)), ("file", JsonOut.str(o.file)), ("desc", JsonOut.str(o.desc)), ("data_size", JsonOut.num(o.size))]
-		Field(v) => [("type", JsonOut.str("field")), ("values", Tags.values_json([v]))]
-		Compressed({ decompressed, data }) =>
-			[("type", JsonOut.str("compressed")), ("data_size", JsonOut.num(data.len())), ("data_base64", JsonOut.str(Bytes.base64(data)))]
+		Text(vs) => ("text", [("values", Tags.values_json(vs))])
+		UserText({ desc, values }) => ("user-text", [("desc", JsonOut.str(desc)), ("values", Tags.values_json(values))])
+		Comment(n) => ("comment", [("lang", JsonOut.str(n.lang)), ("desc", JsonOut.str(n.desc)), ("text", JsonOut.str(n.text))])
+		Lyrics(n) => ("lyrics", [("lang", JsonOut.str(n.lang)), ("desc", JsonOut.str(n.desc)), ("text", JsonOut.str(n.text))])
+		Picture(p) => (
+			"picture",
+			[
+				("mime", JsonOut.str(p.mime)),
+				("picture_type", JsonOut.num(p.kind.to_u64())),
+				("picture_name", JsonOut.str(Names.picture(p.kind))),
+				("desc", JsonOut.str(p.desc)),
+				("data_size", JsonOut.num(p.size)),
+			],
+		)
+		Url(u) => ("url", [("url", JsonOut.str(u))])
+		UserUrl({ desc, url }) => ("user-url", [("desc", JsonOut.str(desc)), ("url", JsonOut.str(url))])
+		Popularimeter(p) => ("popularimeter", [("email", JsonOut.str(p.email)), ("rating", JsonOut.num(p.rating.to_u64())), ("count", JsonOut.num(p.count))])
+		Owned(o) => ("owned", [("owner", JsonOut.str(o.owner)), ("data_size", JsonOut.num(o.size)), ("preview", JsonOut.str(o.preview))])
+		Object(o) => ("object", [("mime", JsonOut.str(o.mime)), ("file", JsonOut.str(o.file)), ("desc", JsonOut.str(o.desc)), ("data_size", JsonOut.num(o.size))])
+		Field(v) => ("field", [("values", Tags.values_json([v]))])
+		Compressed({ decompressed, data }) => (
+			"compressed",
+			[("data_size", JsonOut.num(data.len())), ("data_base64", JsonOut.str(Bytes.base64(data)))]
 				.concat(match decompressed {
 					Known(n) => [("decompressed_size", JsonOut.num(n))]
 					Missing => []
-				})
-		Encrypted => [("type", JsonOut.str("encrypted"))]
-		Unknown({ preview }) => [("type", JsonOut.str("unknown")), ("preview", JsonOut.str(preview))]
+				}),
+		)
+		Encrypted => ("encrypted", [])
+		Unknown({ preview }) => ("unknown", [("preview", JsonOut.str(preview))])
 	}
 
 	## An optional value passed through a function.
@@ -277,7 +295,7 @@ expect {
 			.concat(frame("PIC", [0].concat("JPG".to_utf8()).concat([3, 0, 9, 9])))
 	tag = [0x49, 0x44, 0x33, 2, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames)
 	t = Tags.read(tag)
-	pic = (t.frames.get(2) ?? { id: "", size: 0, flags: [], warnings: [], body: Encrypted })
+	pic = (t.frames.get(2) ?? { id: "", size: 0, flags: [], warnings: [], encoding: Missing, body: Encrypted })
 	t.kind == Id3v2({ major: 2, revision: 0 })
 		and t.clean.title == Known("Old Title")
 		and t.clean.artist == Known("Old Artist")
@@ -322,6 +340,26 @@ expect {
 	t = Tags.read("fLaC".to_utf8().concat(block))
 	t.clean.title == Fixed({ value: "Para\u(ed)so", raw: "Para\u(c3)\u(ad)so", how: DoubleEncodedUtf8 })
 		and t.frames.map(|f| f.body).get(1) == Ok(Text([{ text: "Para\u(ed)so", repair: Known({ stored: "Para\u(c3)\u(ad)so", bytes: [0x50, 0x61, 0x72, 0x61, 0xC3, 0x83, 0xC2, 0xAD, 0x73, 0x6F], how: DoubleEncodedUtf8 }) }]))
+}
+
+# A text frame's JSON names its encoding after its type; a frame with no
+# encoding names none.
+expect {
+	text = Tags.frame_json({ id: "TPE1", size: 4, flags: [], warnings: [], encoding: Known(Utf16Be), body: Text([Model.plain("a")]) })
+	url = Tags.frame_json({ id: "WOAR", size: 4, flags: [], warnings: [], encoding: Missing, body: Url("u") })
+	text == "{\"id\":\"TPE1\",\"size\":4,\"flags\":[],\"warnings\":[],\"type\":\"text\",\"encoding\":\"utf-16be\",\"values\":[{\"text\":\"a\"}]}"
+		and url == "{\"id\":\"WOAR\",\"size\":4,\"flags\":[],\"warnings\":[],\"type\":\"url\",\"url\":\"u\"}"
+}
+
+# UTF-8 encoded twice in MP4 UTF-16 text keeps the 16-bit units it was stored
+# as: "\u(c3)\u(a9)" is 00 C3 00 A9.
+expect {
+	be32 = |n| [n // 16777216, (n // 65536) % 256, (n // 256) % 256, n % 256].map(|x| x.to_u8_wrap())
+	box = |kind, body| be32(body.len() + 8).concat(kind).concat(body)
+	item = box([0xA9, 0x6E, 0x61, 0x6D], box("data".to_utf8(), [0, 0, 0, 2, 0, 0, 0, 0, 0, 0x63, 0, 0xC3, 0, 0xA9]))
+	meta = box("meta".to_utf8(), [0, 0, 0, 0].concat(box("hdlr".to_utf8(), List.repeat(0, 25))).concat(box("ilst".to_utf8(), item)))
+	t = Tags.read(box("moov".to_utf8(), box("udta".to_utf8(), meta)))
+	t.frames.map(|f| f.body) == [Text([{ text: "c\u(e9)", repair: Known({ stored: "c\u(c3)\u(a9)", bytes: [0, 0x63, 0, 0xC3, 0, 0xA9], how: DoubleEncodedUtf8 }) }])]
 }
 
 # A repaired value's JSON holds its text, the declared reading, the stored

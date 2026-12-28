@@ -258,7 +258,7 @@ Mp4 :: [].{
 	frames_of : Item -> List(Model.Frame)
 	frames_of = |item| {
 		flags = item.types.map(Mp4.type_name)
-		frame = |body| { id: item.id, size: item.size, flags, warnings: item.warnings, body }
+		frame = |body| { id: item.id, size: item.size, flags, warnings: item.warnings, encoding: Missing, body }
 		texts = item.values.map(|v| Mp4.value_text(item.id, v))
 		joined = Str.join_with(texts, "; ")
 		if item.id == "covr" and !item.values.is_empty() {
@@ -270,13 +270,22 @@ Mp4 :: [].{
 			)
 		}
 		if item.values.is_empty() return [frame(Unknown({ preview: item.contents }))]
-		body = match item.id {
-			"----" => UserText({ desc: item.desc, values: texts.map(Model.plain) })
-			"\u(a9)cmt" => Comment({ lang: "", desc: "", text: joined })
-			"\u(a9)lyr" => Lyrics({ lang: "", desc: "", text: joined })
-			_ => Text(texts.map(Model.plain))
+		match item.id {
+			"----" => [{ ..frame(UserText({ desc: item.desc, values: texts.map(Model.plain) })), encoding: Mp4.text_encoding(item.types) }]
+			"\u(a9)cmt" => [frame(Comment({ lang: "", desc: "", text: joined }))]
+			"\u(a9)lyr" => [frame(Lyrics({ lang: "", desc: "", text: joined }))]
+			_ => [{ ..frame(Text(texts.map(Model.plain))), encoding: Mp4.text_encoding(item.types) }]
 		}
-		[frame(body)]
+	}
+
+	## The text encoding an item's data boxes declare by their type, when they
+	## all declare the same one: 1 is UTF-8, 2 is UTF-16 big-endian without a
+	## byte order mark. Numbers, pairs and images declare none.
+	text_encoding : List(U64) -> Model.Opt(Model.TextEncoding)
+	text_encoding = |types| match types {
+		[1, ..] if types.all(|code| code == 1) => Known(Utf8)
+		[2, ..] if types.all(|code| code == 2) => Known(Utf16Be)
+		_ => Missing
 	}
 
 	type_name : U64 -> Str
@@ -542,6 +551,22 @@ expect {
 		and k.pictures == 2
 }
 
+# Text items carry the encoding their data type declares: 1 UTF-8, 2 UTF-16
+# big-endian. Numbers, pairs, comments and items mixing types carry none.
+expect {
+	items =
+		box(c("nam"), data(1, "T".to_utf8()))
+			.concat(box(c("ART"), data(2, [0, 0x41])))
+			.concat(box("tmpo".to_utf8(), data(21, [0, 120])))
+			.concat(box("trkn".to_utf8(), data(0, [0, 0, 0, 3, 0, 12, 0, 0])))
+			.concat(box(c("cmt"), data(1, "a note".to_utf8())))
+			.concat(box(c("alb"), data(1, "A".to_utf8()).concat(data(2, [0, 0x42]))))
+			.concat(box("----".to_utf8(), box("mean".to_utf8(), [0, 0, 0, 0].concat("com.apple.iTunes".to_utf8())).concat(box("name".to_utf8(), [0, 0, 0, 0].concat("MOOD".to_utf8()))).concat(data(1, "calm".to_utf8()))))
+	t = Mp4.read(moov_with(items))
+	t.frames.map(|f| f.encoding) == [Known(Utf8), Known(Utf16Be), Missing, Missing, Missing, Missing, Known(Utf8)]
+		and t.frames.map(|f| f.body).get(1) == Ok(Text([Model.plain("A")]))
+}
+
 # Frame bodies: text, a numeric genre with its name, a cover's format and size,
 # a free-form key.
 expect {
@@ -559,7 +584,7 @@ expect {
 		and bodies.get(2) == Ok(Picture({ mime: "image/png", kind: 3, desc: "", size: 5, data: [0x89, 0x50, 0x4E, 0x47, 9] }))
 		and bodies.get(3) == Ok(UserText({ desc: "com.apple.iTunes:initialkey", values: [Model.plain("Am")] }))
 		and t.clean.key == Model.key_from(Known("Am"))
-		and (t.frames.get(2) ?? { id: "", size: 0, flags: [], warnings: [], body: Unknown({ preview: "" }) }).flags == ["png"]
+		and (t.frames.get(2) ?? { id: "", size: 0, flags: [], warnings: [], encoding: Missing, body: Unknown({ preview: "" }) }).flags == ["png"]
 }
 
 # QuickTime-style meta, with no version and flags before hdlr.

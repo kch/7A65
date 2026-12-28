@@ -71,6 +71,19 @@ Model :: [].{
 			},
 		)
 
+	## The text encoding a format declares: in each text frame for ID3v2, by
+	## data type for MP4, once for the whole format elsewhere.
+	TextEncoding : [Latin1, Utf16, Utf16Be, Utf8]
+
+	## The JSON name of a text encoding.
+	encoding_name : TextEncoding -> Str
+	encoding_name = |encoding| match encoding {
+		Latin1 => "latin-1"
+		Utf16 => "utf-16"
+		Utf16Be => "utf-16be"
+		Utf8 => "utf-8"
+	}
+
 	# The tag as read: its kind, its frames as stored.
 
 	## One tag region, as read.
@@ -98,7 +111,9 @@ Model :: [].{
 
 	## One frame of an ID3v2 tag, or one field of a fixed-layout tag. A frame
 	## that could not be read keeps its ID and size, with warnings saying why.
-	Frame : { id : Str, size : U64, flags : List(Str), warnings : List(Str), body : Body }
+	## A frame of text values has the encoding its format declares for them;
+	## other frames have none.
+	Frame : { id : Str, size : U64, flags : List(Str), warnings : List(Str), encoding : Opt(TextEncoding), body : Body }
 
 	## What a frame holds, by what its ID says it is.
 	Body : [

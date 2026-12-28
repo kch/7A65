@@ -129,6 +129,7 @@ type Frame struct {
 	Flags       []string    `json:"flags"`
 	Warnings    []string    `json:"warnings"`
 	Type        string      `json:"type"`
+	Encoding    string      `json:"encoding"`
 	Values      []TextValue `json:"values"`
 	Desc        *string     `json:"desc"`
 	Lang        string      `json:"lang"`

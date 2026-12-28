@@ -42,7 +42,7 @@ Lyrics3 :: [].{
 			size: bytes.len(),
 			flags: [],
 			warnings: [],
-			frames: [{ id: "LYR", size: lyrics.len(), flags: [], warnings: [], body: Text([Model.plain(Bytes.latin1(lyrics))]) }],
+			frames: [{ id: "LYR", size: lyrics.len(), flags: [], warnings: [], encoding: Known(Latin1), body: Text([Model.plain(Bytes.latin1(lyrics))]) }],
 			clean: Lyrics3.clean([{ id: "LYR", value: Bytes.latin1(lyrics) }]),
 		}
 	}
@@ -68,7 +68,7 @@ Lyrics3 :: [].{
 	}
 
 	## The frame for one version 2 field.
-	frame_of = |f| { id: f.id, size: f.size, flags: [], warnings: f.notes, body: Text([Model.plain(f.value)]) }
+	frame_of = |f| { id: f.id, size: f.size, flags: [], warnings: f.notes, encoding: Known(Latin1), body: Text([Model.plain(f.value)]) }
 
 	## A decimal number filling all of `b`.
 	## The tag's size field as written, for warnings.
@@ -118,6 +118,7 @@ expect {
 	t.kind == Lyrics3(V2)
 		and t.warnings == []
 		and t.frames.map(|f| f.id) == ["IND", "LYR", "EAL", "EAR", "ETT"]
+		and t.frames.all(|f| f.encoding == Known(Latin1))
 		and t.clean.album == Known("Sample Album")
 		and t.clean.artist == Known("Sample Artist")
 		and t.clean.title == Known("Sample Title")
@@ -126,7 +127,7 @@ expect {
 
 expect {
 	t = Lyrics3.read("LYRICSBEGINla laLYRICSEND".to_utf8())
-	t.kind == Lyrics3(V1) and t.frames.map(|f| f.size) == [5] and t.clean.lyrics
+	t.kind == Lyrics3(V1) and t.frames.map(|f| f.size) == [5] and t.frames.map(|f| f.encoding) == [Known(Latin1)] and t.clean.lyrics
 }
 
 # A field with a bad size ends the fields with a warning.
