@@ -10,15 +10,39 @@ import Model
 
 Lyrics3 :: [].{
 
+	## The signatures that start a tag and end each version of it
+	## (id3.org/Lyrics3 and id3.org/Lyrics3v2).
+	begin_magic : List(U8)
+	begin_magic = "LYRICSBEGIN".to_utf8()
+
+	v1_end_magic : List(U8)
+	v1_end_magic = "LYRICSEND".to_utf8()
+
+	v2_end_magic : List(U8)
+	v2_end_magic = "LYRICS200".to_utf8()
+
+	## The digits in version 2's size field, before the end signature.
+	size_len : U64
+	size_len = 6
+
+	## The lengths of a version 2 field's ID and size, which come before its data.
+	field_id_len : U64
+	field_id_len = 3
+
+	field_size_len : U64
+	field_size_len = 5
+
 	read = |bytes| {
 		n = bytes.len()
-		v1 = n >= 20 and bytes.sublist({ start: n - 9, len: 9 }) == "LYRICSEND".to_utf8()
+		begin = Lyrics3.begin_magic.len()
+		v1 = n >= begin + Lyrics3.v1_end_magic.len() and bytes.ends_with(Lyrics3.v1_end_magic)
 		if v1 return Lyrics3.read_v1(bytes)
-		v2 = n >= 26 and bytes.sublist({ start: n - 9, len: 9 }) == "LYRICS200".to_utf8()
-		end = if (v2) n - 15 else n
-		# Used only when v2 holds (26 bytes or more); sat_sub keeps a shorter region from underflowing.
-		size_field = bytes.sublist({ start: Bytes.sat_sub(n, 15), len: 6 })
-		fields = Lyrics3.read_fields(bytes.sublist({ start: 11, len: Bytes.sat_sub(end, 11) }))
+		footer = Lyrics3.size_len + Lyrics3.v2_end_magic.len()
+		v2 = n >= begin + footer and bytes.ends_with(Lyrics3.v2_end_magic)
+		end = if (v2) n - footer else n
+		# Used only when v2 holds; sat_sub keeps a shorter region from underflowing.
+		size_field = bytes.sublist({ start: Bytes.sat_sub(n, footer), len: Lyrics3.size_len })
+		fields = Lyrics3.read_fields(bytes.sublist({ start: begin, len: Bytes.sat_sub(end, begin) }))
 		size_warning = match (v2, Model.decimal(size_field)) {
 			(False, _) => ["no LYRICS200 or LYRICSEND at the end"]
 			(_, Ok(declared)) if declared == end => []
@@ -34,15 +58,17 @@ Lyrics3 :: [].{
 		}
 	}
 
-	## Version 1: the lyrics between "LYRICSBEGIN" and "LYRICSEND", at least 20 bytes.
+	## Version 1: the lyrics between "LYRICSBEGIN" and "LYRICSEND", both of
+	## which the region holds.
 	read_v1 = |bytes| {
-		lyrics = bytes.sublist({ start: 11, len: bytes.len() - 20 })
+		begin = Lyrics3.begin_magic.len()
+		lyrics = bytes.sublist({ start: begin, len: bytes.len() - begin - Lyrics3.v1_end_magic.len() })
 		{
 			kind: Lyrics3(V1),
 			size: bytes.len(),
 			flags: [],
 			warnings: [],
-			frames: [{ id: "LYR", offset: 11, size: lyrics.len(), flags: [], warnings: [], encoding: Known(Latin1), body: Text([Model.plain(Bytes.latin1(lyrics))]) }],
+			frames: [{ id: "LYR", offset: begin, size: lyrics.len(), flags: [], warnings: [], encoding: Known(Latin1), body: Text([Model.plain(Bytes.latin1(lyrics))]) }],
 			clean: Lyrics3.clean([{ id: "LYR", value: Bytes.latin1(lyrics) }]),
 		}
 	}
@@ -52,17 +78,19 @@ Lyrics3 :: [].{
 		n = d.len()
 		var $pos = 0
 		var $read = []
+		header = Lyrics3.field_id_len + Lyrics3.field_size_len
+		# The fields start after "LYRICSBEGIN".
+		begin = Lyrics3.begin_magic.len()
 		while $pos < n {
-			match Model.decimal(d.sublist({ start: $pos + 3, len: 5 })) {
-				Ok(size) if $pos + 8 <= n => {
-					room = n - ($pos + 8)
-					value = Bytes.latin1(d.sublist({ start: $pos + 8, len: U64.min(size, room) }))
+			match Model.decimal(d.sublist({ start: $pos + Lyrics3.field_id_len, len: Lyrics3.field_size_len })) {
+				Ok(size) if $pos + header <= n => {
+					room = n - ($pos + header)
+					value = Bytes.latin1(d.sublist({ start: $pos + header, len: U64.min(size, room) }))
 					notes = if (size > room) ["field says ${size.to_str()} bytes, ${room.to_str()} left in tag"] else []
-					# The fields start 11 bytes into the region, after "LYRICSBEGIN".
-					$read = $read.append({ id: Bytes.latin1(d.sublist({ start: $pos, len: 3 })), offset: 11 + $pos + 8, size, value, notes })
-					$pos = $pos + 8 + size
+					$read = $read.append({ id: Bytes.latin1(d.sublist({ start: $pos, len: Lyrics3.field_id_len })), offset: begin + $pos + header, size, value, notes })
+					$pos = $pos + header + size
 				}
-				_ => return { read: $read, warnings: ["unreadable field at byte ${($pos + 11).to_str()}, rest of tag skipped"] }
+				_ => return { read: $read, warnings: ["unreadable field at byte ${($pos + begin).to_str()}, rest of tag skipped"] }
 			}
 		}
 		{ read: $read, warnings: [] }

@@ -15,6 +15,15 @@ import Model
 
 Ape :: [].{
 
+	## The signature that starts an APE header and footer.
+	magic : List(U8)
+	magic = "APETAGEX".to_utf8()
+
+	## The header and footer of an APE tag, one layout (APEv2 specification,
+	## "APE Tags Header"): its size and where each number sits in it.
+	block : { size : U64, version_at : U64, size_at : U64, count_at : U64, flags_at : U64 }
+	block = { size: 32, version_at: 8, size_at: 12, count_at: 16, flags_at: 20 }
+
 	read = |bytes| {
 		n = bytes.len()
 		has_header = Ape.magic_at(bytes, 0) and Ape.flag(Bytes.le32(bytes, 20), 29)
@@ -191,9 +200,9 @@ Ape :: [].{
 		name_end = data.find_first_index(|x| x == 0) ?? data.len()
 		image = data.drop_first(name_end + 1)
 		mime = match image {
-			[0xFF, 0xD8, ..] => "image/jpeg"
-			[0x89, 0x50, 0x4E, 0x47, ..] => "image/png"
-			[0x47, 0x49, 0x46, ..] => "image/gif"
+			_ if image.starts_with(Bytes.jpeg_start) => "image/jpeg"
+			_ if image.starts_with(Bytes.png_start) => "image/png"
+			_ if image.starts_with(Bytes.gif_start) => "image/gif"
 			_ => ""
 		}
 		kind = match key {
@@ -205,7 +214,7 @@ Ape :: [].{
 	}
 
 	magic_at : List(U8), U64 -> Bool
-	magic_at = |b, i| b.sublist({ start: i, len: 8 }) == "APETAGEX".to_utf8()
+	magic_at = |b, i| b.sublist({ start: i, len: Ape.magic.len() }) == Ape.magic
 
 	## True when bit number `bit` of `word` is set.
 	flag : U64, U8 -> Bool

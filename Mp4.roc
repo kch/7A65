@@ -14,6 +14,10 @@ import Names
 
 Mp4 :: [].{
 
+	## The type of the box a region is.
+	moov_type : List(U8)
+	moov_type = "moov".to_utf8()
+
 	## The tag for one moov region.
 	read : List(U8) -> Model.Tag
 	read = |moov| {
@@ -221,11 +225,11 @@ Mp4 :: [].{
 	}
 
 	image_mime : U64, List(U8) -> Str
-	image_mime = |code, d| match (code, d) {
-		(13, _) | (_, [0xFF, 0xD8, ..]) => "image/jpeg"
-		(14, _) | (_, [0x89, 0x50, 0x4E, 0x47, ..]) => "image/png"
-		(27, _) | (_, [0x42, 0x4D, ..]) => "image/bmp"
-		(_, [0x47, 0x49, 0x46, ..]) => "image/gif"
+	image_mime = |code, d| match code {
+		_ if code == 13 or d.starts_with(Bytes.jpeg_start) => "image/jpeg"
+		_ if code == 14 or d.starts_with(Bytes.png_start) => "image/png"
+		_ if code == 27 or d.starts_with(Bytes.bmp_start) => "image/bmp"
+		_ if d.starts_with(Bytes.gif_start) => "image/gif"
 		_ => ""
 	}
 

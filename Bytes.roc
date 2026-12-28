@@ -80,6 +80,70 @@ Bytes :: [].{
 	is_frame_sync : U8, U8 -> Bool
 	is_frame_sync = |first, second| first == Bytes.sync_byte and second >= 0xE0
 
+	# Signatures
+
+	## UTF-16 byte order marks, little and big endian.
+	bom_le : List(U8)
+	bom_le = [0xFF, 0xFE]
+
+	bom_be : List(U8)
+	bom_be = [0xFE, 0xFF]
+
+	## The byte that starts every JPEG marker (ITU T.81 section B.1.1).
+	jpeg_marker : U8
+	jpeg_marker = 0xFF
+
+	## JPEG marker codes: TEM, start and end of image, start of scan, and the
+	## first and last restart.
+	jpeg_tem : U8
+	jpeg_tem = 0x01
+
+	jpeg_soi : U8
+	jpeg_soi = 0xD8
+
+	jpeg_eoi : U8
+	jpeg_eoi = 0xD9
+
+	jpeg_sos : U8
+	jpeg_sos = 0xDA
+
+	jpeg_first_restart : U8
+	jpeg_first_restart = 0xD0
+
+	jpeg_last_restart : U8
+	jpeg_last_restart = 0xD7
+
+	is_restart : U8 -> Bool
+	is_restart = |marker| marker >= Bytes.jpeg_first_restart and marker <= Bytes.jpeg_last_restart
+
+	## The bytes a JPEG image starts and ends with.
+	jpeg_start : List(U8)
+	jpeg_start = [Bytes.jpeg_marker, Bytes.jpeg_soi]
+
+	jpeg_end_bytes : List(U8)
+	jpeg_end_bytes = [Bytes.jpeg_marker, Bytes.jpeg_eoi]
+
+	## The start of a PNG's signature, and the whole of it (RFC 2083 section 3.1).
+	png_start : List(U8)
+	png_start = [0x89, 'P', 'N', 'G']
+
+	png_signature : List(U8)
+	png_signature = Bytes.png_start.concat([0x0D, 0x0A, 0x1A, 0x0A])
+
+	## The type of a PNG's last chunk.
+	png_last : List(U8)
+	png_last = "IEND".to_utf8()
+
+	gif_start : List(U8)
+	gif_start = "GIF".to_utf8()
+
+	## The last byte of a GIF.
+	gif_trailer : U8
+	gif_trailer = ';'
+
+	bmp_start : List(U8)
+	bmp_start = "BM".to_utf8()
+
 	# Numbers
 
 	## A 16-bit big-endian number at `i`.
@@ -182,7 +246,8 @@ Bytes :: [].{
 	ends_like_image : List(U8) -> Bool
 	ends_like_image = |b| {
 		n = b.len()
-		b.ends_with([0xFF, 0xD9]) or (n >= 8 and b.sublist({ start: n - 8, len: 4 }) == "IEND".to_utf8()) or b.ends_with([0x3B])
+		# The 8 bytes a PNG ends with are IEND's type and checksum.
+		b.ends_with(Bytes.jpeg_end_bytes) or (n >= 8 and b.sublist({ start: n - 8, len: 4 }) == Bytes.png_last) or b.ends_with([Bytes.gif_trailer])
 	}
 
 	## Where an image's own bytes end, by its format's structure: past PNG's
@@ -190,19 +255,23 @@ Bytes :: [].{
 	## formats, or when the structure breaks first.
 	image_end : List(U8) -> [Missing, Known(U64)]
 	image_end = |b| match b {
-		[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, ..] => Bytes.png_end(b)
-		[0xFF, 0xD8, ..] => Bytes.jpeg_end(b)
+		_ if b.starts_with(Bytes.png_signature) => Bytes.png_end(b)
+		_ if b.starts_with(Bytes.jpeg_start) => Bytes.jpeg_end(b)
 		_ => Missing
 	}
+
+	## The bytes a PNG chunk takes besides its data.
+	png_chunk : U64
+	png_chunk = 12
 
 	## PNG: chunks of a 4-byte length, a 4-byte type, the data and a 4-byte
 	## checksum, the last one IEND.
 	png_end : List(U8) -> [Missing, Known(U64)]
 	png_end = |b| {
-		var $pos = 8
-		while $pos + 12 <= b.len() {
-			next = $pos + 12 + Bytes.be32(b, $pos)
-			if b.sublist({ start: $pos + 4, len: 4 }) == "IEND".to_utf8() return Known(next)
+		var $pos = Bytes.png_signature.len()
+		while $pos + Bytes.png_chunk <= b.len() {
+			next = $pos + Bytes.png_chunk + Bytes.be32(b, $pos)
+			if b.sublist({ start: $pos + 4, len: 4 }) == Bytes.png_last return Known(next)
 			if next > b.len() return Missing
 			$pos = next
 		}
@@ -216,13 +285,14 @@ Bytes :: [].{
 	jpeg_end = |b| {
 		var $pos = 2
 		while $pos + 2 <= b.len() {
-			if Bytes.byte(b, $pos) != 0xFF return Missing
+			if Bytes.byte(b, $pos) != Bytes.jpeg_marker return Missing
 			marker = Bytes.byte(b, $pos + 1)
 			$pos = match marker {
-				0xD9 => return Known($pos + 2)
-				0xFF => $pos + 1
-				m if m == 0x01 or (m >= 0xD0 and m <= 0xD7) => $pos + 2
-				0xDA => Bytes.scan_end(b, $pos + 2 + Bytes.be16(b, $pos + 2))
+				m if m == Bytes.jpeg_eoi => return Known($pos + 2)
+				# A fill byte before the marker's code.
+				m if m == Bytes.jpeg_marker => $pos + 1
+				m if m == Bytes.jpeg_tem or Bytes.is_restart(m) => $pos + 2
+				m if m == Bytes.jpeg_sos => Bytes.scan_end(b, $pos + 2 + Bytes.be16(b, $pos + 2))
 				_ => $pos + 2 + Bytes.be16(b, $pos + 2)
 			}
 		}
@@ -235,7 +305,7 @@ Bytes :: [].{
 		var $pos = from
 		while $pos + 1 < b.len() {
 			next = Bytes.byte(b, $pos + 1)
-			if Bytes.byte(b, $pos) == 0xFF and next != 0 and !(next >= 0xD0 and next <= 0xD7) return $pos
+			if Bytes.byte(b, $pos) == Bytes.jpeg_marker and next != 0 and !Bytes.is_restart(next) return $pos
 			$pos = $pos + 1
 		}
 		b.len()

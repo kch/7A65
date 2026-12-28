@@ -12,6 +12,10 @@ import Model
 
 Flac :: [].{
 
+	## The signature that starts a FLAC stream (RFC 9639 section 6).
+	magic : List(U8)
+	magic = "fLaC".to_utf8()
+
 	read = |bytes| {
 		walked = Flac.read_blocks(bytes)
 		blocks = walked.blocks
@@ -46,7 +50,7 @@ Flac :: [].{
 	read_blocks : List(U8) -> { blocks : List(Block), end : [Last, Invalid(U64), Unended] }
 	read_blocks = |bytes| {
 		n = bytes.len()
-		var $pos = 4
+		var $pos = Flac.magic.len()
 		var $out = []
 		while $pos + 4 <= n {
 			head = Bytes.byte(bytes, $pos)

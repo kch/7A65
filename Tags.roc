@@ -34,7 +34,7 @@ Tags :: [].{
 	read = |bytes| {
 		# An APE tag without a header starts with its first item; its footer ends the region.
 		n = bytes.len()
-		if n >= 32 and bytes.sublist({ start: n - 32, len: 8 }) == "APETAGEX".to_utf8() and bytes.sublist({ start: 0, len: 8 }) != "APETAGEX".to_utf8() return Tags.repair_utf8(Ape.read(bytes))
+		if n >= Ape.block.size and Ape.magic_at(bytes, n - Ape.block.size) and !Ape.magic_at(bytes, 0) return Tags.repair_utf8(Ape.read(bytes))
 		Tags.read_magic(bytes)
 	}
 
@@ -97,11 +97,12 @@ Tags :: [].{
 	## The typed tag for a region, picked by the magic it starts with.
 	read_magic : List(U8) -> Model.Tag
 	read_magic = |bytes| match bytes {
-		[0x49, 0x44, 0x33, ..] | [0x54, 0x41, 0x47, ..] => Id3.read(bytes)
-		[0x41, 0x50, 0x45, 0x54, 0x41, 0x47, 0x45, 0x58, ..] => Tags.repair_utf8(Ape.read(bytes))
-		[0x4C, 0x59, 0x52, 0x49, 0x43, 0x53, 0x42, 0x45, 0x47, 0x49, 0x4E, ..] => Lyrics3.read(bytes)
-		[0x66, 0x4C, 0x61, 0x43, ..] => Tags.repair_utf8(Flac.read(bytes))
-		[_, _, _, _, 0x6D, 0x6F, 0x6F, 0x76, ..] => Tags.repair_utf8(Mp4.read(bytes))
+		_ if bytes.starts_with(Id3.id3_magic) or bytes.starts_with(Id3.tag_magic) => Id3.read(bytes)
+		_ if Ape.magic_at(bytes, 0) => Tags.repair_utf8(Ape.read(bytes))
+		_ if bytes.starts_with(Lyrics3.begin_magic) => Lyrics3.read(bytes)
+		_ if bytes.starts_with(Flac.magic) => Tags.repair_utf8(Flac.read(bytes))
+		# An MP4 box's type follows its 4-byte size.
+		_ if bytes.sublist({ start: 4, len: 4 }) == Mp4.moov_type => Tags.repair_utf8(Mp4.read(bytes))
 		_ => Model.unknown(bytes, "region does not start with a tag this reader knows")
 	}
 

@@ -855,18 +855,24 @@ func sparseID3(at func(int64, int64) ([]byte, error), off, n int64) ([]byte, err
 // keeps, enough to hold an image's end marker.
 const imageTail = 16
 
+// JPEG's end-of-image marker and GIF's trailer byte.
+const (
+	jpegEnd    = "\xFF\xD9"
+	gifTrailer = ";"
+)
+
 // endsLikeImage reports whether a picture frame's last bytes are an image's
 // end: JPEG's end-of-image marker, PNG's IEND chunk with its checksum, or
 // GIF's trailer.
 func endsLikeImage(tail []byte) bool {
 	n := len(tail)
 	switch {
-	case bytes.HasSuffix(tail, []byte{0xFF, 0xD9}):
+	case bytes.HasSuffix(tail, []byte(jpegEnd)):
 		return true
 	case n >= 8 && string(tail[n-8:n-4]) == "IEND":
 		return true
 	}
-	return bytes.HasSuffix(tail, []byte{0x3B})
+	return bytes.HasSuffix(tail, []byte(gifTrailer))
 }
 
 func pictureHeadEnds(head []byte, v22 bool) bool {

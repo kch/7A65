@@ -13,12 +13,22 @@ import Traktor
 
 Id3 :: [].{
 
+	## The signatures that start an ID3v2 tag, an ID3v1 tag and an Enhanced TAG.
+	id3_magic : List(U8)
+	id3_magic = "ID3".to_utf8()
+
+	tag_magic : List(U8)
+	tag_magic = "TAG".to_utf8()
+
+	enhanced_magic : List(U8)
+	enhanced_magic = "TAG+".to_utf8()
+
 	## The typed tag for one ID3 region: ID3v2, Enhanced TAG or ID3v1.
 	read : List(U8) -> Model.Tag
 	read = |bytes| match bytes {
-		[0x49, 0x44, 0x33, ..] => Id3.read_v2(bytes)
-		[0x54, 0x41, 0x47, 0x2B, ..] => Id3.read_enhanced(bytes)
-		[0x54, 0x41, 0x47, ..] => Id3.read_v1(bytes)
+		_ if bytes.starts_with(Id3.id3_magic) => Id3.read_v2(bytes)
+		_ if bytes.starts_with(Id3.enhanced_magic) => Id3.read_enhanced(bytes)
+		_ if bytes.starts_with(Id3.tag_magic) => Id3.read_v1(bytes)
 		_ => Model.unknown(bytes, "region does not start with an ID3 or TAG header")
 	}
 
@@ -379,13 +389,13 @@ Id3 :: [].{
 	## no mark.
 	later_encoding : List(U8), List(U8), U8 -> U8
 	later_encoding = |first, v, enc| match enc {
-		1 if !Id3.has_bom(v) and first.starts_with([0xFE, 0xFF]) => 2
+		1 if !Id3.has_bom(v) and first.starts_with(Bytes.bom_be) => 2
 		_ => enc
 	}
 
 	## True when UTF-16 text starts with a byte order mark.
 	has_bom : List(U8) -> Bool
-	has_bom = |b| b.starts_with([0xFF, 0xFE]) or b.starts_with([0xFE, 0xFF])
+	has_bom = |b| b.starts_with(Bytes.bom_le) or b.starts_with(Bytes.bom_be)
 
 	## Text in its declared encoding, checked, and repaired when the bytes
 	## show the declaration was wrong: Latin-1 that is really UTF-8 or
