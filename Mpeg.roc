@@ -316,8 +316,8 @@ Mpeg :: [].{
 		vbri_pos = at + Mpeg.vbri_at
 		tag = |pos| b.sublist({ start: pos, len: 4 })
 		match (h.layer, tag(xing_pos), tag(vbri_pos)) {
-			(Layer3, ['X', 'i', 'n', 'g'], _) => Ok(Mpeg.xing(b, at, xing_pos, Xing))
-			(Layer3, ['I', 'n', 'f', 'o'], _) => Ok(Mpeg.xing(b, at, xing_pos, Info))
+			(Layer3, ['X', 'i', 'n', 'g'], _) => Ok(Mpeg.xing(b, at, Mpeg.frame_len(h), xing_pos, Xing))
+			(Layer3, ['I', 'n', 'f', 'o'], _) => Ok(Mpeg.xing(b, at, Mpeg.frame_len(h), xing_pos, Info))
 			# After the tag: a 2-byte version, delay and quality, then the byte
 			# and frame counts.
 			(_, _, ['V', 'B', 'R', 'I']) => Ok({ kind: Vbri, bytes: Known(Bytes.be32(b, vbri_pos + 10)), frames: Known(Bytes.be32(b, vbri_pos + 14)), encoder: Missing, gap: Missing })
@@ -325,10 +325,10 @@ Mpeg :: [].{
 		}
 	}
 
-	## A Xing or Info tag at `xing` in the frame at `at`: a flags word, then
-	## the fields it flags, then maybe a LAME tag.
-	xing : List(U8), U64, U64, Model.InfoFrame -> Info
-	xing = |b, at, pos, kind| {
+	## A Xing or Info tag at `pos` in the frame of `len` bytes at `at`: a
+	## flags word, then the fields it flags, then maybe a LAME tag.
+	xing : List(U8), U64, U64, U64, Model.InfoFrame -> Info
+	xing = |b, at, len, pos, kind| {
 		flags = Bytes.be32(b, pos + 4)
 		flagged = |bit| U64.bitwise_and(flags, bit) != 0
 		fields = pos + 8
@@ -336,7 +336,7 @@ Mpeg :: [].{
 		bytes_len = if (flagged(Mpeg.xing_bits.bytes)) 4 else 0
 		toc_bytes = if (flagged(Mpeg.xing_bits.toc)) Mpeg.toc_len else 0
 		quality_len = if (flagged(Mpeg.xing_bits.quality)) 4 else 0
-		tag = Mpeg.lame(b, at, fields + frames_len + bytes_len + toc_bytes + quality_len)
+		tag = Mpeg.lame(b, at, len, fields + frames_len + bytes_len + toc_bytes + quality_len)
 		{
 			kind,
 			frames: if (flagged(Mpeg.xing_bits.frames)) Known(Bytes.be32(b, fields)) else Missing,
@@ -358,13 +358,35 @@ Mpeg :: [].{
 	tag_crc_at : U64
 	tag_crc_at = 34
 
+	## How many bytes of the info frame ffmpeg's LAME tag CRC covers: the
+	## first 190, as LAME's does in an MPEG-1 stereo frame, wherever the CRC
+	## sits, with the CRC's own bytes as 0 and 0 past the end of a shorter
+	## frame.
+	ffmpeg_crc_len : U64
+	ffmpeg_crc_len = 190
+
+	## Whether the CRC at `crc_at` holds for the info frame of `len` bytes at
+	## `at`: over the frame up to it, as LAME writes it, or as ffmpeg does
+	## (see `ffmpeg_crc_len`).
+	crc_holds : List(U8), U64, U64, U64 -> Bool
+	crc_holds = |b, at, len, crc_at| {
+		if crc_at + 2 > b.len() return False
+		stored = Bytes.be16(b, crc_at)
+		if Mpeg.crc16(b.sublist({ start: at, len: crc_at - at })) == stored return True
+		frame = b.sublist({ start: at, len: U64.min(len, Mpeg.ffmpeg_crc_len) })
+		covered = frame.concat(List.repeat(0, Mpeg.ffmpeg_crc_len - frame.len()))
+		own = crc_at - at
+		blanked = covered.take_first(own).concat([0, 0]).concat(covered.drop_first(own + 2)).take_first(Mpeg.ffmpeg_crc_len)
+		Mpeg.crc16(blanked) == stored
+	}
+
 	## The encoder a LAME tag at `pos` names, when its text is a name: it
 	## starts with a letter and is printable, NUL bytes and trailing spaces
 	## dropped. Writers other than LAME put their own name there (iTunes, or
 	## ffmpeg's Lavc and Lavf). The delay and padding are read only when
-	## the tag's CRC holds.
-	lame : List(U8), U64, U64 -> { encoder : Model.Opt(Str), gap : Model.Opt(Model.Gap) }
-	lame = |b, at, pos| {
+	## the tag's CRC holds, in the info frame of `len` bytes at `at`.
+	lame : List(U8), U64, U64, U64 -> { encoder : Model.Opt(Str), gap : Model.Opt(Model.Gap) }
+	lame = |b, at, len, pos| {
 		name = b.sublist({ start: pos, len: Mpeg.encoder_len }).drop_if(|x| x == 0)
 		trimmed = Str.from_utf8_lossy(name).trim()
 		named = match name {
@@ -373,7 +395,7 @@ Mpeg :: [].{
 		}
 		crc_at = pos + Mpeg.tag_crc_at
 		gap =
-			if (named != Missing and crc_at + 2 <= b.len() and Mpeg.crc16(b.sublist({ start: at, len: crc_at - at })) == Bytes.be16(b, crc_at))
+			if (named != Missing and Mpeg.crc_holds(b, at, len, crc_at))
 				Known({ delay: Bytes.be24(b, pos + Mpeg.gap_at) // 4096, padding: Bytes.be24(b, pos + Mpeg.gap_at) % 4096 })
 			else
 				Missing
@@ -685,9 +707,9 @@ expect {
 expect {
 	tag = with_lame([], "LAME3.99r")
 	broken = tag.drop_last(1).append(0)
-	Mpeg.lame(tag, 0, 0) == { encoder: Known("LAME3.99r"), gap: Known({ delay: 576, padding: 1000 }) }
-		and Mpeg.lame(broken, 0, 0) == { encoder: Known("LAME3.99r"), gap: Missing }
-		and Mpeg.lame([0xFF, 0xFB, 0x60, 0x6C, 0, 0, 0, 0, 0], 0, 0).encoder == Missing
+	Mpeg.lame(tag, 0, tag.len(), 0) == { encoder: Known("LAME3.99r"), gap: Known({ delay: 576, padding: 1000 }) }
+		and Mpeg.lame(broken, 0, tag.len(), 0) == { encoder: Known("LAME3.99r"), gap: Missing }
+		and Mpeg.lame([0xFF, 0xFB, 0x60, 0x6C, 0, 0, 0, 0, 0], 0, 9, 0).encoder == Missing
 }
 
 # An Info frame is LAME's name for a constant bit rate stream's info frame.
@@ -920,3 +942,18 @@ expect {
 		and whole_s.map_ok(|x| x.length) == Ok(WalkedMiscounted({ bytes: b.len(), walk: { frames: 300, bytes: 125_100, vbr: False, skipped: 0, tail: Clean }, claim }))
 		and whole_s.map_ok(|x| Mpeg.duration(x).map_ok(Model.Duration.millis)) == Ok(Ok(7837))
 }
+
+## A mono MPEG-1 Info frame with a LAME tag as ffmpeg writes it, naming
+## Lavc, with a delay of 576 and padding of 1000: its CRC over the first
+## 190 bytes of the frame, the CRC's own bytes as 0.
+ffmpeg_mono : List(U8)
+ffmpeg_mono = {
+	head = [0xFF, 0xFB, 0x90, 0xC0].concat(List.repeat(0, 17)).concat("Info".to_utf8()).concat(be32_bytes(3)).concat(be32_bytes(100)).concat(be32_bytes(41_700))
+	settings = List.repeat(0, 12).concat([0x24, 0x03, 0xE8]).concat(List.repeat(0, 10))
+	before = head.concat("Lavc63.24".to_utf8()).concat(settings)
+	crc = Mpeg.crc16(to_frame(before).take_first(Mpeg.ffmpeg_crc_len))
+	to_frame(before.concat([(crc // 256).to_u8_wrap(), (crc % 256).to_u8_wrap()]))
+}
+
+# ffmpeg's LAME tag CRC holds, so its delay and padding are read.
+expect Mpeg.header(ffmpeg_mono, 0).map_ok(|h| Mpeg.info(ffmpeg_mono, 0, h).map_ok(|i| i.gap)) == Ok(Ok(Known({ delay: 576, padding: 1000 })))
