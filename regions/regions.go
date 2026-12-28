@@ -1,18 +1,21 @@
-package main
+// Package regions finds where the tags sit in a music file: ID3v2 tags
+// stacked at the start, after a gap or appended at the end, APE, Lyrics3
+// v1 and v2, ID3v1, Enhanced TAG, FLAC metadata and an MP4 moov box, and
+// ID3v2 tags in the middle of a file. It only reads, and it never prints
+// or exits: a caller gets the regions, notes on odd layouts, and errors.
+package regions
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/binary"
 	"fmt"
 	"io"
-	"os"
 	"slices"
 	"strconv"
 )
 
-// A region is the bytes of one tag, where the file holds it.
-type region struct {
+// A Region is the bytes of one tag, where the file holds it.
+type Region struct {
 	Offset int64
 	Bytes  []byte
 }
@@ -94,18 +97,18 @@ const (
 	maxMetadata = 64 << 20
 )
 
-// findRegions locates every tag region in a file: ID3v2 tags stacked at the
+// Find locates every tag region in a file: ID3v2 tags stacked at the
 // start, an APEv2 tag with a header or a FLAC metadata section after them,
 // from the end ID3v1, Enhanced TAG, and in any order appended ID3v2.4, APE
 // and Lyrics3 tags, and in an MP4 file its moov box.
 // It only reads.
-func findRegions(f io.ReaderAt, size int64) (regions []region, notes []string, err error) {
-	return findRegionsWith(f, size, false)
+func Find(f io.ReaderAt, size int64) (regions []Region, notes []string, err error) {
+	return FindWith(f, size, false)
 }
 
-// findRegionsWith is findRegions, leaving picture data in ID3v2 tags unread
+// FindWith is Find, leaving picture data in ID3v2 tags unread
 // when skipPictures is set.
-func findRegionsWith(f io.ReaderAt, size int64, skipPictures bool) (regions []region, notes []string, err error) {
+func FindWith(f io.ReaderAt, size int64, skipPictures bool) (regions []Region, notes []string, err error) {
 	at := func(off int64, n int64) ([]byte, error) {
 		if off < 0 || n < 0 || off+n > size {
 			return nil, io.ErrUnexpectedEOF
@@ -146,7 +149,7 @@ func findRegionsWith(f io.ReaderAt, size int64, skipPictures bool) (regions []re
 		if err != nil {
 			return nil, nil, err
 		}
-		regions = append(regions, region{off, b})
+		regions = append(regions, Region{off, b})
 		off += n
 		if i+1 < maxStacked && len(regions) > 0 {
 			if gap, err := gapToTag(at, off, size); err != nil {
@@ -178,7 +181,7 @@ func findRegionsWith(f io.ReaderAt, size int64, skipPictures bool) (regions []re
 			if err != nil {
 				return nil, nil, err
 			}
-			regions = append(regions, region{off, b})
+			regions = append(regions, Region{off, b})
 			off += n
 		}
 	}
@@ -199,14 +202,14 @@ func findRegionsWith(f io.ReaderAt, size int64, skipPictures bool) (regions []re
 			if err != nil {
 				return nil, nil, err
 			}
-			regions = append(regions, region{off, b})
+			regions = append(regions, Region{off, b})
 			off += n
 		}
 	}
 	startEnd := off
 
 	end := size
-	var tail []region // last in the file first
+	var tail []Region // last in the file first
 
 	// take adds the bytes from start to end as a region.
 	take := func(start int64) (bool, error) {
@@ -214,7 +217,7 @@ func findRegionsWith(f io.ReaderAt, size int64, skipPictures bool) (regions []re
 		if err != nil {
 			return false, err
 		}
-		tail = append(tail, region{start, b})
+		tail = append(tail, Region{start, b})
 		end = start
 		return true, nil
 	}
@@ -360,13 +363,13 @@ func findRegionsWith(f io.ReaderAt, size int64, skipPictures bool) (regions []re
 		if err != nil {
 			return nil, nil, err
 		}
-		tail = append(tail, region{start, b})
+		tail = append(tail, Region{start, b})
 		end = start
 	}
 	// A tag after a gap that ends where the end tags begin was appended at
 	// the end of a short file, which is where tags belong: no note.
 	if gapNote >= 0 {
-		k := slices.IndexFunc(regions, func(r region) bool { return r.Offset == gapStart })
+		k := slices.IndexFunc(regions, func(r Region) bool { return r.Offset == gapStart })
 		if k >= 0 && gapStart+int64(len(regions[k].Bytes)) == end {
 			notes = slices.Delete(notes, gapNote, gapNote+1)
 		}
@@ -417,86 +420,6 @@ func syncsafeOK(b []byte) bool {
 	return b[0]|b[1]|b[2]|b[3] < 0x80
 }
 
-// readFile finds and parses every tag in one file.
-func readFile(path string) FileResult { return readFileWith(path, false, false) }
-
-// readFileWith reads every tag in a file, and also the first tag's cover image
-// when cover is set. With deep set it also reads the whole file for ID3v2
-// tags in the middle, as joined files have.
-func readFileWith(path string, cover, deep bool) FileResult {
-	res := FileResult{Path: path, Tags: []Tag{}}
-	// Stat before opening: opening a FIFO blocks until a writer appears.
-	if st, err := os.Stat(path); err != nil {
-		res.Error = err.Error()
-		res.exit = exitNoInput
-		return res
-	} else if !st.Mode().IsRegular() {
-		res.Error = "not a regular file"
-		res.exit = exitNoInput
-		return res
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		res.Error = err.Error()
-		res.exit = exitNoInput
-		return res
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		res.Error = err.Error()
-		res.exit = exitIOErr
-		return res
-	}
-	if !st.Mode().IsRegular() {
-		res.Error = "not a regular file"
-		res.exit = exitNoInput
-		return res
-	}
-	res.Size = st.Size()
-	regions, notes, err := findRegionsWith(f, st.Size(), !cover)
-	if err != nil {
-		res.Error = err.Error()
-		res.exit = exitIOErr
-		return res
-	}
-	res.Notes = notes
-	if deep {
-		mid, err := midTags(f, st.Size(), regions)
-		if err != nil {
-			res.Error = err.Error()
-			res.exit = exitIOErr
-			return res
-		}
-		for _, r := range mid {
-			res.Notes = append(res.Notes, fmt.Sprintf("ID3v2 tag in the middle of the file at %d", r.Offset))
-		}
-		regions = append(regions, mid...)
-		slices.SortFunc(regions, func(a, b region) int { return cmp.Compare(a.Offset, b.Offset) })
-	}
-	for _, r := range regions {
-		t, err := decodeTag(r.Offset, parseRegion(r.Bytes))
-		if err != nil {
-			res.Error = err.Error()
-			res.exit = exitSoftware
-			return res
-		}
-		res.Tags = append(res.Tags, t)
-	}
-	if cover && len(res.Tags) > 0 {
-		// The cover comes from the tag the brief view speaks for when it has
-		// one, else from the first tag that does.
-		pick := slices.IndexFunc(res.Tags, func(t Tag) bool { return t.Offset == mainTag(res.Tags).Offset && t.Clean.Pictures > 0 })
-		if pick < 0 {
-			pick = slices.IndexFunc(res.Tags, func(t Tag) bool { return t.Clean.Pictures > 0 })
-		}
-		if pick >= 0 {
-			res.Cover = coverOf(regions[pick].Bytes)
-		}
-	}
-	return res
-}
-
 // flacLength is how many bytes the FLAC metadata section at off takes, from
 // "fLaC" through the block marked last, reading only the block headers. Block
 // type 127 is invalid and is what an audio frame looks like, so the walk ends
@@ -543,7 +466,7 @@ const maxBoxes = 100000
 // where the tags found at the end of the file start (size when none): a walk
 // that stops there has met those tags, while one that runs past it found
 // audio that only looked like a tag, and tailOK is false.
-func findMoov(at func(int64, int64) ([]byte, error), start, size, tailAt int64) (moov *region, tailOK bool, notes []string, err error) {
+func findMoov(at func(int64, int64) ([]byte, error), start, size, tailAt int64) (moov *Region, tailOK bool, notes []string, err error) {
 	off := start
 	moovs := 0
 	for boxes := 0; off+boxHeader <= size; boxes++ {
@@ -593,7 +516,7 @@ func findMoov(at func(int64, int64) ([]byte, error), start, size, tailAt int64) 
 				if err != nil {
 					return nil, false, nil, err
 				}
-				moov = &region{off, b}
+				moov = &Region{off, b}
 			}
 		}
 		off += n
@@ -671,20 +594,20 @@ func tagEndingAt(at func(int64, int64) ([]byte, error), floor, end int64) (int64
 // maxMidTags bounds the tags a deep read adds.
 const maxMidTags = 64
 
-// midTags reads the whole file for ID3v2 tags outside the regions already
+// MidTags reads the whole file for ID3v2 tags outside the regions already
 // found. A header counts only when its size fits the file and a valid frame
 // ID follows it, which random audio bytes rarely give. A tag found is
 // skipped whole, so a header inside it is never read as a tag of its own,
 // and one that would overlap a region already found is not taken: no two
 // regions overlap.
-func midTags(f io.ReaderAt, size int64, found []region) ([]region, error) {
+func MidTags(f io.ReaderAt, size int64, found []Region) ([]Region, error) {
 	overlaps := func(off, n int64) bool {
-		return slices.ContainsFunc(found, func(r region) bool { return off < r.Offset+int64(len(r.Bytes)) && r.Offset < off+n })
+		return slices.ContainsFunc(found, func(r Region) bool { return off < r.Offset+int64(len(r.Bytes)) && r.Offset < off+n })
 	}
 	const chunk = 1 << 20
 	// peek is a tag header and the frame header after it.
 	const peek = id3Header + frameHeader
-	var out []region
+	var out []Region
 	buf := make([]byte, chunk+peek)
 	// next is where the scan goes on: past the last tag found.
 	var next int64
@@ -710,7 +633,7 @@ func midTags(f io.ReaderAt, size int64, found []region) ([]region, error) {
 			if _, err := f.ReadAt(tag, off); err != nil && err != io.EOF {
 				return nil, err
 			}
-			out = append(out, region{off, tag})
+			out = append(out, Region{off, tag})
 			next = off + length
 			i = int(next-base) - 1
 		}

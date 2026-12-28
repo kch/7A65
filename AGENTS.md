@@ -43,9 +43,10 @@ Two ideas shape the code, in Roc and in Go alike:
     file ──► Go host: find byte regions ──► Roc: parse each region ──► JSON ──► Go: print
                 (never reads audio)            (pure, bounds-checked)
 
-- **Go host (`host/`)** opens the file, finds where each tag sits, reads only
-  those bytes, and hands each region to Roc. It decodes the JSON into typed
-  structs and prints the full, brief, check or JSON view, with the cover.
+- **Go host (`host/`)** opens the file, finds where each tag sits (with the
+  `regions` package), reads only those bytes, and hands each region to
+  Roc. It decodes the JSON into typed structs and prints the full, brief,
+  check or JSON view, with the cover.
 - **Roc** parses one region at a time and returns JSON. It never sees a path
   or does I/O. Two entry points cross into C: `roc_parse` (bytes in, JSON
   out) and `roc_cover` (bytes in, picture bytes out).
@@ -113,9 +114,14 @@ unsigned arithmetic uses `Bytes.sat_sub` where it could go below zero.
 
 ## Region finding (Go)
 
-`host/regions.go`. Finds, in order: stacked ID3v2 tags at the start (and one
-more after a gap of up to 4 KB), an APE header or FLAC metadata or an MP4
-`moov` box, then the end tags (ID3v1, Enhanced TAG, APE, Lyrics3, appended
+The package `regions` (`regions/regions.go`, import path
+`github.com/kch/7A65/regions`), plain Go with no Roc in it, so other tools
+can import it. It only reads; it never prints or exits. `Find` gives the
+regions and notes, `MidTags` the tags in the middle.
+
+`Find` looks for, in order: stacked ID3v2 tags at the start (and one more
+after a gap of up to 4 KB), an APE header or FLAC metadata or an MP4 `moov`
+box, then the end tags (ID3v1, Enhanced TAG, APE, Lyrics3, appended
 ID3v2.4, footerless appended ID3v2.3). `--deep` scans the whole file for
 tags in the middle.
 

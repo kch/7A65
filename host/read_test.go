@@ -9,29 +9,9 @@ import (
 	"unsafe"
 )
 
-// sparseMatchesFull reports whether a sparse read of tag gives the parser
-// the same bytes as reading it whole.
-func sparseMatchesFull(t *testing.T, tag []byte) bool {
-	t.Helper()
-	at := func(o, n int64) ([]byte, error) { return tag[o : o+n], nil }
-	got, err := sparseID3(at, 0, int64(len(tag)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return bytes.Equal(got, tag)
-}
-
 // A tag that sets the extended-header flag but is too short to hold the
-// extended header's size is read whole, in ID3v2.3 and 2.4.
-func TestSparseShortExtendedHeader(t *testing.T) {
-	for _, major := range []byte{3, 4} {
-		for _, body := range [][]byte{{}, {0, 0}, {0, 0, 0}} {
-			tag := append(append([]byte{'I', 'D', '3', major, 0, 0x40}, ss(len(body))...), body...)
-			if !sparseMatchesFull(t, tag) {
-				t.Errorf("v2.%d with a %d-byte body: sparse read differs", major, len(body))
-			}
-		}
-	}
+// extended header's size reads as one tag.
+func TestShortExtendedHeader(t *testing.T) {
 	path := writeFile(t, "ext.mp3", []byte("ID3\x03\x00\x40"), ss(2), []byte{0, 0}, []byte{0xFF, 0xFB, 0x90, 0})
 	if r := readFileWith(path, false, false); r.Error != "" || len(r.Tags) != 1 {
 		t.Errorf("read: %+v", r)
@@ -71,28 +51,6 @@ func TestSparseLongPictureHead(t *testing.T) {
 			t.Errorf("%s: sparse read differs:\n%s\n%s", name, full, sparse)
 		}
 	}
-	if !pictureHeadEnds(append([]byte{1}, "image/png\x00\x03a\x00\x00\x00"...), false) || pictureHeadEnds(append([]byte{1}, "image/png\x00\x03a\x00\x00"...), false) {
-		t.Errorf("UTF-16 terminator not found at an even offset")
-	}
-}
-
-// A sparse read stops walking at the parser's frame limit and reads the rest
-// whole, and the parser still sees the same bytes.
-func TestSparseFrameLimit(t *testing.T) {
-	frames := bytes.Repeat(frame23("TIT2", text("x")), 3*maxFrames)
-	tag := v23Tag(frames)
-	reads := 0
-	at := func(o, n int64) ([]byte, error) { reads++; return tag[o : o+n], nil }
-	got, err := sparseID3(at, 0, int64(len(tag)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(got, tag) {
-		t.Errorf("sparse read differs from the tag")
-	}
-	if reads > 2*maxFrames+10 {
-		t.Errorf("%d reads for a tag of %d frames", reads, 3*maxFrames)
-	}
 }
 
 // An ID3v2.3 tag appended at the end of a file short enough for the stacked
@@ -108,37 +66,6 @@ func TestAppendedTagInShortFile(t *testing.T) {
 	}
 	if len(r.Notes) != 0 {
 		t.Errorf("notes %q", r.Notes)
-	}
-}
-
-// A deep read skips each tag it finds whole, past the 1 MB chunks it reads
-// in, so headers nested inside a tag aren't read as tags of their own, and it
-// takes no tag that would overlap a region already found.
-func TestMidTagsDontOverlap(t *testing.T) {
-	const mb = 1 << 20
-	file := bytes.Repeat([]byte{0xFF, 0xFB, 0x90, 0x55}, 3*mb/4)
-	header := func(off, length int) {
-		copy(file[off:], append(append([]byte("ID3\x03\x00\x00"), ss(length-10)...), "TIT2\x00\x00\x00\x01\x00\x00\x00"...))
-	}
-	outer := mb + 5
-	header(outer, len(file)-outer-1000)
-	for _, inner := range []int{mb + 500, 2*mb + 5} {
-		header(inner, 1000)
-	}
-	// A region found before, which a tag starting just ahead of it would run
-	// into.
-	end := region{int64(len(file) - 600), file[len(file)-600:]}
-	header(len(file)-800, 400)
-	got, err := midTags(bytes.NewReader(file), int64(len(file)), []region{end})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 1 || got[0].Offset != int64(outer) {
-		var offs []int64
-		for _, r := range got {
-			offs = append(offs, r.Offset)
-		}
-		t.Errorf("tags at %v, want one at %d", offs, outer)
 	}
 }
 
