@@ -91,3 +91,19 @@ func TestSparseFrameLimit(t *testing.T) {
 		t.Errorf("%d reads for a tag of %d frames", reads, 3*maxFrames)
 	}
 }
+
+// An ID3v2.3 tag appended at the end of a file short enough for the stacked
+// tags' gap search to find it, before an ID3v1 tag, gets no note: it sits
+// where an appended tag belongs.
+func TestAppendedTagInShortFile(t *testing.T) {
+	first := v23Tag(frame23("TIT2", text("First")))
+	audio := bytes.Repeat([]byte{0xFF, 0xFB, 0x90, 0x11}, 50)
+	appended := v23Tag(frame23("TIT2", text("Appended")))
+	r := runJSON(t, writeFile(t, "short.mp3", first, audio, appended, v1("V1 Title", 0, 255)))[0]
+	if got := kinds(r); got != "id3v2 2.3.0|id3v2 2.3.0|id3v1 1.0" || r.Tags[1].Offset != int64(len(first)+len(audio)) {
+		t.Errorf("tags %s: %+v", got, r.Tags)
+	}
+	if len(r.Notes) != 0 {
+		t.Errorf("notes %q", r.Notes)
+	}
+}

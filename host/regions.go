@@ -61,6 +61,9 @@ func findRegionsWith(f io.ReaderAt, size int64, skipPictures bool) (regions []re
 	}
 
 	var off int64
+	// The note for the last tag found after a gap, -1 when there is none,
+	// and where that tag starts.
+	gapNote, gapStart := -1, int64(0)
 	for i := 0; i < maxStacked && off+10 <= size; i++ {
 		h, err := at(off, 10)
 		if err != nil {
@@ -91,6 +94,7 @@ func findRegionsWith(f io.ReaderAt, size int64, skipPictures bool) (regions []re
 			if gap, err := gapToTag(at, off, size); err != nil {
 				return nil, nil, err
 			} else if gap > 0 {
+				gapNote, gapStart = len(notes), off+gap
 				notes = append(notes, fmt.Sprintf("ID3v2 tag at %d follows %d bytes after the previous one", off+gap, gap))
 				off += gap
 			}
@@ -300,6 +304,14 @@ func findRegionsWith(f io.ReaderAt, size int64, skipPictures bool) (regions []re
 		}
 		tail = append(tail, region{start, b})
 		end = start
+	}
+	// A tag after a gap that ends where the end tags begin was appended at
+	// the end of a short file, which is where tags belong: no note.
+	if gapNote >= 0 {
+		k := slices.IndexFunc(regions, func(r region) bool { return r.Offset == gapStart })
+		if k >= 0 && gapStart+int64(len(regions[k].Bytes)) == end {
+			notes = slices.Delete(notes, gapNote, gapNote+1)
+		}
 	}
 	if startEnd+8 <= size {
 		h, err := at(startEnd, 8)
