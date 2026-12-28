@@ -72,3 +72,22 @@ func TestSparseLongPictureHead(t *testing.T) {
 		t.Errorf("UTF-16 terminator not found at an even offset")
 	}
 }
+
+// A sparse read stops walking at the parser's frame limit and reads the rest
+// whole, and the parser still sees the same bytes.
+func TestSparseFrameLimit(t *testing.T) {
+	frames := bytes.Repeat(frame23("TIT2", text("x")), 3*maxFrames)
+	tag := v23Tag(frames)
+	reads := 0
+	at := func(o, n int64) ([]byte, error) { reads++; return tag[o : o+n], nil }
+	got, err := sparseID3(at, 0, int64(len(tag)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, tag) {
+		t.Errorf("sparse read differs from the tag")
+	}
+	if reads > 2*maxFrames+10 {
+		t.Errorf("%d reads for a tag of %d frames", reads, 3*maxFrames)
+	}
+}

@@ -652,6 +652,10 @@ func frameIDAt(b []byte, major byte) bool {
 	return true
 }
 
+// maxFrames is the most frames the parser reads from one ID3v2 tag
+// (Id3.max_frames), so a tag of millions of tiny frames isn't walked to the end.
+const maxFrames = 4096
+
 // pictureHead is how much of a picture frame a sparse read keeps: enough for
 // its encoding, MIME type, picture type and description.
 const pictureHead = 1024
@@ -717,7 +721,12 @@ func sparseID3(at func(int64, int64) ([]byte, error), off, n int64) ([]byte, err
 		}
 		pos = 10 + ext
 	}
-	for pos+hLen <= end {
+	for frames := 0; pos+hLen <= end; frames++ {
+		// The parser reads no frame past maxFrames; the rest is read whole
+		// rather than walked header by header.
+		if frames == maxFrames {
+			return buf, fill(pos, n)
+		}
 		if err := fill(pos, pos+hLen); err != nil {
 			return nil, err
 		}
