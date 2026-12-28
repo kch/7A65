@@ -13,7 +13,7 @@ rules for changing it.
   `Fixed` with the raw text kept; a value that can't be read is `Invalid`
   with the raw text kept. Nothing is silently dropped or invented.
 - One file, one reading. Combining several tags, or tags with a library's
-  records, is a later tool's job (see "Merge stage" in `../docs/notes.md`).
+  records, is a separate, later tool's job.
   `tags` gives each tag's own clean record.
 - Output must not change by accident. Before and after any refactor, compare
   `--json` output over a set of real files (see Testing).
@@ -110,8 +110,8 @@ being a pipe). Go is the usual toolchain; any recent Go works.
 
 Mismatched versions show up as parse or type errors in code that builds
 here, or as a glue header that differs from `glue/roc_platform_abi.h` in
-git. `docs/roc-notes.md` has the language notes for 0.1.0, and
-`docs/roc-go-interop.md` how the Go host and Roc fit together.
+git. `.agents/roc-notes.md` has the language notes for 0.1.0, and
+`.agents/roc-go-interop.md` how the Go host and Roc fit together.
 
 ## Building
 
@@ -138,8 +138,8 @@ All fixtures are synthetic. Never commit real music or real tags.
 
 ## Style
 
-- Roc: `../docs/roc-style.md` (from Richard Feldman's own code) and
-  `../docs/roc-notes.md` (what this project learned). In short: use the
+- Roc: `.agents/roc-style.md` (from Richard Feldman's own code) and
+  `.agents/roc-notes.md` (what this project learned). In short: use the
   strictest form that fits. A `map` is only a map, a `fold` only a fold, a
   `match` only a choice; `match` over tuples instead of `else if` chains;
   `while` only for byte cursors whose next step depends on what was just

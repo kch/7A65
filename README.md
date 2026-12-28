@@ -7,7 +7,7 @@ values it fixed or couldn't make sense of.
 
 It only ever reads. Your files are never changed.
 
-![tags --brief --cover on a track: the cover beside title, artist, album, composer, track and disc, BPM, key, Traktor data and rating](docs/brief-cover.png)
+![tags --brief --cover on a track: the cover beside title, artist, album, composer, track and disc, BPM, key, Traktor data and rating](.github/brief-cover.png)
 
 ## Try it
 
