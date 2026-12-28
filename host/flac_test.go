@@ -74,7 +74,7 @@ func TestFLACBetweenID3Tags(t *testing.T) {
 	if len(f.Warnings) != 0 || len(r.Notes) != 0 {
 		t.Errorf("warnings %q notes %q", f.Warnings, r.Notes)
 	}
-	if got := string(readFileWith(path, true).Cover); got != "front" {
+	if got := string(readFileWith(path, true, false).Cover); got != "front" {
 		t.Errorf("cover %q", got)
 	}
 	if got := str(mainTag(r.Tags).Clean.Title); got != "Flac Title" {

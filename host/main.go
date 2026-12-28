@@ -15,7 +15,7 @@ import (
 	"strings"
 )
 
-const usage = `usage: id3 [--json | --color] [--brief [--cover]] [-j N] [FILE...]
+const usage = `usage: id3 [--json | --color] [--brief [--cover]] [--deep] [-j N] [FILE...]
 
 Shows the tags in music files: title, artist, album, track, genre, cover
 and the rest, as you'd see them in iTunes, plus everything else the file
@@ -29,6 +29,7 @@ file.
   --json    JSON even on a terminal
   --color   colored text even when piped
   -j N      read N files at once (default 8)
+  --deep    also read the whole file for tags in the middle (joined files)
   -0        file list on stdin is NUL-separated (found by itself too)
   -h        this help
 
@@ -58,7 +59,7 @@ func run(args []string, stdout, stderr io.Writer, terminal bool) int {
 // arguments it reads paths from stdin, when stdin is given.
 func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, terminal bool) int {
 	text := terminal
-	brief, cover, nul := false, false, false
+	brief, cover, nul, deep := false, false, false, false
 	jobs := 8
 	var files []string
 	for i := 0; i < len(args); i++ {
@@ -77,6 +78,8 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, terminal 
 			cover = true
 		case "-0":
 			nul = true
+		case "--deep":
+			deep = true
 		case "-j", "--jobs":
 			if i+1 >= len(args) {
 				fmt.Fprintf(stderr, "id3: %s needs a number\n\n%s", a, usage)
@@ -115,7 +118,7 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, terminal 
 	enc := json.NewEncoder(stdout)
 	enc.SetEscapeHTML(false)
 	withCover := terminal && text && brief && cover
-	for i, r := range readAll(files, jobs, withCover) {
+	for i, r := range readAll(files, jobs, withCover, deep) {
 		if r.Error != "" {
 			status = 1
 		}
@@ -156,7 +159,7 @@ func pathList(b []byte, nul bool) []string {
 // readAll reads files with up to jobs at once, so waits on the disk overlap,
 // and yields the results in the order given, each as soon as it and all
 // before it are done.
-func readAll(files []string, jobs int, cover bool) iter.Seq2[int, FileResult] {
+func readAll(files []string, jobs int, cover, deep bool) iter.Seq2[int, FileResult] {
 	return func(yield func(int, FileResult) bool) {
 		done := make([]chan FileResult, len(files))
 		for i := range done {
@@ -168,7 +171,7 @@ func readAll(files []string, jobs int, cover bool) iter.Seq2[int, FileResult] {
 		for range min(jobs, len(files)) {
 			go func() {
 				for i := range next {
-					done[i] <- readFileWith(files[i], cover)
+					done[i] <- readFileWith(files[i], cover, deep)
 				}
 			}()
 		}

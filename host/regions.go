@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -76,6 +77,14 @@ func findRegions(f io.ReaderAt, size int64) (regions []region, notes []string, e
 		}
 		regions = append(regions, region{off, b})
 		off += n
+		if i+1 < maxStacked && len(regions) > 0 {
+			if gap, err := gapToTag(at, off, size); err != nil {
+				return nil, nil, err
+			} else if gap > 0 {
+				notes = append(notes, fmt.Sprintf("ID3v2 tag at %d follows %d bytes after the previous one", off+gap, gap))
+				off += gap
+			}
+		}
 	}
 	if off+apeBlock <= size {
 		h, err := at(off, apeBlock)
@@ -270,6 +279,18 @@ func findRegions(f io.ReaderAt, size int64) (regions []region, notes []string, e
 			break
 		}
 	}
+	// An ID3v2.3 tag appended at the end has no footer pointing at it: look
+	// for a header whose size ends exactly where the end tags begin.
+	if start, err := tagEndingAt(at, startEnd, end); err != nil {
+		return nil, nil, err
+	} else if start >= 0 {
+		b, err := at(start, end-start)
+		if err != nil {
+			return nil, nil, err
+		}
+		tail = append(tail, region{start, b})
+		end = start
+	}
 	if startEnd+8 <= size {
 		h, err := at(startEnd, 8)
 		if err != nil {
@@ -314,11 +335,12 @@ func syncsafeOK(b []byte) bool {
 }
 
 // readFile finds and parses every tag in one file.
-func readFile(path string) FileResult { return readFileWith(path, false) }
+func readFile(path string) FileResult { return readFileWith(path, false, false) }
 
 // readFileWith reads every tag in a file, and also the first tag's cover image
-// when cover is set.
-func readFileWith(path string, cover bool) FileResult {
+// when cover is set. With deep set it also reads the whole file for ID3v2
+// tags in the middle, as joined files have.
+func readFileWith(path string, cover, deep bool) FileResult {
 	res := FileResult{Path: path, Tags: []Tag{}}
 	// Stat before opening: opening a FIFO blocks until a writer appears.
 	if st, err := os.Stat(path); err != nil {
@@ -350,6 +372,18 @@ func readFileWith(path string, cover bool) FileResult {
 		return res
 	}
 	res.Notes = notes
+	if deep {
+		mid, err := midTags(f, st.Size(), regions)
+		if err != nil {
+			res.Error = err.Error()
+			return res
+		}
+		for _, r := range mid {
+			res.Notes = append(res.Notes, fmt.Sprintf("ID3v2 tag in the middle of the file at %d", r.Offset))
+		}
+		regions = append(regions, mid...)
+		slices.SortFunc(regions, func(a, b region) int { return cmp.Compare(a.Offset, b.Offset) })
+	}
 	for _, r := range regions {
 		t, err := decodeTag(r.Offset, parseRegion(r.Bytes))
 		if err != nil {
@@ -477,4 +511,125 @@ func findMoov(at func(int64, int64) ([]byte, error), start, size, tailAt int64) 
 		notes = append(notes, "MP4 file with no moov box")
 	}
 	return moov, off <= tailAt, notes, nil
+}
+
+// maxGap is how far past a stacked ID3v2 tag the next one is looked for:
+// some writers leave junk or padding past the size they declare.
+const maxGap = 4096
+
+// tagHeader reports whether h, ten bytes, is a plausible ID3v2 header, and
+// the tag's whole length.
+func tagHeader(h []byte) (int64, bool) {
+	if len(h) < 10 || string(h[:3]) != "ID3" || h[3] < 2 || h[3] > 4 || h[4] == 0xFF || !syncsafeOK(h[6:10]) {
+		return 0, false
+	}
+	n := 10 + syncsafe(h[6:10])
+	if h[3] == 4 && h[5]&0x10 != 0 {
+		n += 10
+	}
+	return n, true
+}
+
+// gapToTag is how many bytes past off the next ID3v2 header starts, within
+// maxGap, when off isn't one already; 0 when there is none.
+func gapToTag(at func(int64, int64) ([]byte, error), off, size int64) (int64, error) {
+	n := min(maxGap+10, size-off)
+	if n < 10 {
+		return 0, nil
+	}
+	b, err := at(off, n)
+	if err != nil {
+		return 0, err
+	}
+	if _, ok := tagHeader(b); ok {
+		return 0, nil
+	}
+	for i := 1; i+10 <= len(b); i++ {
+		// A tag with a footer, or one that runs to the end of the file, is an
+		// appended tag in a short file, found from the end instead.
+		length, ok := tagHeader(b[i:])
+		if ok && b[i+5]&0x10 == 0 && off+int64(i)+length < size {
+			return int64(i), nil
+		}
+	}
+	return 0, nil
+}
+
+// maxAppended bounds the search for an appended tag without a footer.
+const maxAppended = 64 << 10
+
+// tagEndingAt finds an ID3v2 header in the maxAppended bytes before end
+// whose tag ends exactly at end, and not before floor; -1 when there is none.
+func tagEndingAt(at func(int64, int64) ([]byte, error), floor, end int64) (int64, error) {
+	from := max(floor, end-maxAppended)
+	if end-from < 10 {
+		return -1, nil
+	}
+	b, err := at(from, end-from)
+	if err != nil {
+		return -1, err
+	}
+	for i := len(b) - 10; i >= 0; i-- {
+		if length, ok := tagHeader(b[i:]); ok && from+int64(i)+length == end {
+			return from + int64(i), nil
+		}
+	}
+	return -1, nil
+}
+
+// maxMidTags bounds the tags a deep read adds.
+const maxMidTags = 64
+
+// midTags reads the whole file for ID3v2 tags outside the regions already
+// found. A header counts only when its size fits the file and a valid frame
+// ID follows it, which random audio bytes rarely give.
+func midTags(f io.ReaderAt, size int64, found []region) ([]region, error) {
+	inside := func(off int64) bool {
+		return slices.ContainsFunc(found, func(r region) bool { return off >= r.Offset && off < r.Offset+int64(len(r.Bytes)) })
+	}
+	const chunk = 1 << 20
+	var out []region
+	buf := make([]byte, chunk+20)
+	for base := int64(0); base < size && len(out) < maxMidTags; base += chunk {
+		n, err := f.ReadAt(buf[:min(int64(len(buf)), size-base)], base)
+		if err != nil && err != io.EOF {
+			return nil, err
+		}
+		b := buf[:n]
+		for i := 0; i+20 <= len(b) && i < chunk && len(out) < maxMidTags; i++ {
+			if b[i] != 'I' || b[i+1] != 'D' || b[i+2] != '3' {
+				continue
+			}
+			off := base + int64(i)
+			length, ok := tagHeader(b[i:])
+			if !ok || off+length > size || inside(off) || !frameIDAt(b[i+10:], b[i+3]) {
+				continue
+			}
+			tag := make([]byte, length)
+			if _, err := f.ReadAt(tag, off); err != nil && err != io.EOF {
+				return nil, err
+			}
+			out = append(out, region{off, tag})
+			i += int(min(length, int64(chunk))) - 1
+		}
+	}
+	return out, nil
+}
+
+// frameIDAt reports whether b starts with a frame ID of the given ID3v2
+// version: 3 characters for 2.2, 4 for 2.3 and 2.4, capitals and digits.
+func frameIDAt(b []byte, major byte) bool {
+	n := 4
+	if major == 2 {
+		n = 3
+	}
+	if len(b) < n {
+		return false
+	}
+	for _, c := range b[:n] {
+		if !(c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
 }

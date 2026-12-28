@@ -404,7 +404,7 @@ func TestMP4(t *testing.T) {
 		t.Errorf("d.m4a: tags %q, notes %q", kinds(rs[4]), rs[4].Notes)
 	}
 
-	if r := readFileWith(paths[0], true); !bytes.Equal(r.Cover, mp4Cover) {
+	if r := readFileWith(paths[0], true, false); !bytes.Equal(r.Cover, mp4Cover) {
 		t.Errorf("cover %d bytes, want %d", len(r.Cover), len(mp4Cover))
 	}
 	var out bytes.Buffer
@@ -515,5 +515,33 @@ func TestStdinList(t *testing.T) {
 	}
 	if got := pathList([]byte("a\r\nb\n\n"), false); !slices.Equal(got, []string{"a", "b"}) {
 		t.Errorf("pathList: %q", got)
+	}
+}
+
+// Tags the reader finds past the obvious places: a stacked tag after a gap,
+// an ID3v2.3 tag appended at the end with no footer, and, with --deep, a tag
+// in the middle of a joined file.
+func TestTagsOffTheUsualPlaces(t *testing.T) {
+	audio := bytes.Repeat([]byte{0xFF, 0xFB, 0x90, 0}, 2048)
+	first := v23Tag(frame23("TIT2", text("First")))
+	second := v23Tag(frame23("TIT2", text("After Gap")))
+	gap := []byte{0x13, 0x87, 0xDA, 0x42}
+	r := runJSON(t, writeFile(t, "gap.mp3", first, gap, second, audio))[0]
+	if got := kinds(r); got != "id3v2 2.3.0|id3v2 2.3.0" {
+		t.Errorf("gap: tags %s, notes %q", got, r.Notes)
+	}
+	appended := v23Tag(frame23("TIT2", text("Appended")))
+	r = runJSON(t, writeFile(t, "end.mp3", audio, appended))[0]
+	if got := kinds(r); got != "id3v2 2.3.0" || r.Tags[0].Offset != int64(len(audio)) {
+		t.Errorf("appended: tags %s at %v", got, r.Tags)
+	}
+	middle := v23Tag(frame23("TIT2", text("Second Song")))
+	path := writeFile(t, "joined.mp3", first, audio, middle, audio)
+	if got := kinds(readFileWith(path, false, false)); got != "id3v2 2.3.0" {
+		t.Errorf("without --deep: %s", got)
+	}
+	deep := readFileWith(path, false, true)
+	if got := kinds(deep); got != "id3v2 2.3.0|id3v2 2.3.0" || len(deep.Notes) == 0 {
+		t.Errorf("with --deep: %s, notes %q", got, deep.Notes)
 	}
 }
