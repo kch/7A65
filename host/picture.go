@@ -32,20 +32,27 @@ func newCoverBox(cellW, cellH int) coverBox {
 	return coverBox{coverCols, rows, coverCols * cellW, rows * cellH}
 }
 
-// winsize is the terminal's size in cells and in pixels, as the tty reports
-// it; all zero when there is no tty. Pixels are zero when the terminal
-// doesn't report them.
+// winsize is the terminal's size in cells and in pixels; all zero when no
+// terminal answers. It asks stdout, then stderr, then /dev/tty, since a
+// process can have a terminal on its output without a controlling one.
+// Pixels are zero when the terminal doesn't report them.
 func winsize() (cols, rows, w, h int) {
-	tty, err := os.Open("/dev/tty")
-	if err != nil {
-		return 0, 0, 0, 0
+	ask := func(fd uintptr) bool {
+		var ws struct{ row, col, x, y uint16 }
+		if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, fd, uintptr(syscall.TIOCGWINSZ), uintptr(unsafe.Pointer(&ws))); e != 0 || ws.col == 0 {
+			return false
+		}
+		cols, rows, w, h = int(ws.col), int(ws.row), int(ws.x), int(ws.y)
+		return true
 	}
-	defer tty.Close()
-	var ws struct{ row, col, x, y uint16 }
-	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, tty.Fd(), uintptr(syscall.TIOCGWINSZ), uintptr(unsafe.Pointer(&ws))); e != 0 {
-		return 0, 0, 0, 0
+	if ask(os.Stdout.Fd()) || ask(os.Stderr.Fd()) {
+		return
 	}
-	return int(ws.col), int(ws.row), int(ws.x), int(ws.y)
+	if tty, err := os.Open("/dev/tty"); err == nil {
+		defer tty.Close()
+		ask(tty.Fd())
+	}
+	return
 }
 
 // cellSize is the terminal's cell size in pixels; zero when unknown.
