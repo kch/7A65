@@ -236,6 +236,13 @@ Model :: [].{
 			}
 		}
 
+		## The day `d` of month `m` in year `y`, checked as `parse` checks it.
+		from_day : U64, U64, U64 -> Try(Date, [InvalidDate])
+		from_day = |y, m, d| {
+			if y < 1860 or y > 2100 or m < 1 or m > 12 or d < 1 or d > Date.days_in(y, m) return Err(InvalidDate)
+			Ok(Date.Day(y, m, d))
+		}
+
 		## The date with a time of "HH:MM" or "HH:MM:SS".
 		with_time : U64, U64, U64, List(U8) -> Try(Date, [InvalidDate])
 		with_time = |y, m, d, t| {
@@ -345,6 +352,10 @@ Model :: [].{
 		is_digit : U8 -> Bool
 		is_digit = |x| x >= '0' and x <= '9'
 
+		## The key on `tonic`, a pitch class from 0 (C) to 11 (B), in the mode given.
+		from_pitch : U8, Bool -> Try(MusicalKey, [NotAKey])
+		from_pitch = |tonic, minor| if (tonic <= 11) Ok(MusicalKey.{ tonic, minor }) else Err(NotAKey)
+
 		## Open Key steps by fifths from 1d (C major) and 1m (A minor).
 		from_open : U64, Bool -> MusicalKey
 		from_open = |n, minor| {
@@ -380,6 +391,88 @@ Model :: [].{
 
 		is_eq : MusicalKey, MusicalKey -> Bool
 		is_eq = |a, b| MusicalKey.name(a) == MusicalKey.name(b)
+	}
+
+	# Traktor's analysis, as it keeps it in a TRAKTOR4 PRIV frame.
+
+	## What Traktor's analysis says of a track. A value Traktor didn't write is
+	## Missing. Its cues come split by kind: cue points, loops, and the grid
+	## markers that anchor the beat grid, each list in stored order.
+	TraktorAnalysis : {
+		## The version of the data's layout, such as 3, 4 or 7.
+		version : Opt(I32),
+		## The day Traktor wrote the data.
+		analyzed : Opt(Date),
+		bpm : Opt(Bpm),
+		## How sure Traktor is of the tempo.
+		bpm_quality : Opt(Percentage),
+		key : Opt(MusicalKey),
+		cues : List(TraktorCue),
+		loops : List(TraktorLoop),
+		grid : List(TraktorMarker),
+	}
+
+	## A cue point. A hot cue's slot counts from 0, as stored; Traktor's own
+	## screens count from 1.
+	TraktorCue : { name : Str, kind : CueKind, start : Millis, hotcue : Opt(U64) }
+
+	## What a cue point marks; Other holds a type number Traktor's known
+	## layouts don't define.
+	CueKind : [Cue, FadeIn, FadeOut, Load, Other(I32)]
+
+	## A loop: where it starts and how long it runs.
+	TraktorLoop : { name : Str, start : Millis, length : Millis, hotcue : Opt(U64) }
+
+	## A beat grid marker: a downbeat, from which the grid runs at the tempo.
+	TraktorMarker : { name : Str, start : Millis, hotcue : Opt(U64) }
+
+	## The JSON name of a cue point's kind.
+	cue_kind_name : CueKind -> Str
+	cue_kind_name = |kind| match kind {
+		Cue => "cue"
+		FadeIn => "fade-in"
+		FadeOut => "fade-out"
+		Load => "load"
+		Other(n) => "type-${n.to_str()}"
+	}
+
+	## A tempo in beats per minute, a 32-bit float as Traktor stores it. Built
+	## only by `from`, which takes finite values above 0.
+	Bpm :: F32.{
+		from : F32 -> Try(Bpm, [NotATempo])
+		from = |x| if (F64.is_finite(x.to_f64()) and x > 0) Ok(Bpm.(x)) else Err(NotATempo)
+
+		value : Bpm -> F32
+		value = |Bpm.(x)| x
+
+		## The shortest decimal text that reads back as the same 32-bit float.
+		to_str : Bpm -> Str
+		to_str = |Bpm.(x)| x.to_str()
+
+		## The tempo rounded to hundredths, as a whole number of them.
+		in_hundredths : Bpm -> U64
+		in_hundredths = |Bpm.(x)| (x.to_f64() * 100).round_to_u64_try() ?? 0
+
+		is_eq : Bpm, Bpm -> Bool
+		is_eq = |Bpm.(a), Bpm.(b)| a.to_bits() == b.to_bits()
+	}
+
+	## A time in a track in milliseconds, a 64-bit float as Traktor stores it,
+	## below 0 for a grid marker before the audio starts. Built only by `from`,
+	## which takes finite values.
+	Millis :: F64.{
+		from : F64 -> Try(Millis, [NotFinite])
+		from = |x| if (x.is_finite()) Ok(Millis.(x)) else Err(NotFinite)
+
+		value : Millis -> F64
+		value = |Millis.(x)| x
+
+		## The shortest decimal text that reads back as the same 64-bit float.
+		to_str : Millis -> Str
+		to_str = |Millis.(x)| x.to_str()
+
+		is_eq : Millis, Millis -> Bool
+		is_eq = |Millis.(a), Millis.(b)| a.to_bits() == b.to_bits()
 	}
 
 	## A clean record with nothing in it.

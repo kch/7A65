@@ -24,6 +24,7 @@ roc test Ape.roc
 roc test Lyrics3.roc
 roc test Flac.roc
 roc test Mp4.roc
+roc test Traktor.roc
 # The glue spec isn't in the release tarball; it comes from Roc's source at
 # the same tag (AGENTS.md, "Setting up Roc").
 roc glue "${ROC_SRC:-$HOME/src/roc}/src/glue/src/CGlue.roc" glue platform/main.roc
