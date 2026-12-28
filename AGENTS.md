@@ -135,7 +135,11 @@ git. `.agents/roc-notes.md` has the language notes for 0.1.0, and
 
 ## Building
 
-    ./build.sh
+    ./build.sh           # fast, for working on it: Roc --opt=size, about 6 s
+    ./build.sh release   # optimized for speed: Roc --opt=speed, about 20 s
+
+Output is the same either way; the release binary uses about half the CPU
+reading tags. Build release for anything installed or measured.
 
 Runs `roc check`, `roc test` for each module, regenerates the C glue,
 builds `lib/<target>/libapp.a`, writes `host/roc_archive.go`, builds

@@ -118,7 +118,7 @@ Needs Roc 0.1.0 (setup in `AGENTS.md`) and Go. From this folder:
     ./build.sh
 
 That checks and tests the Roc code, builds the library and `./tags`, and
-runs the Go tests. How it's put together is in `AGENTS.md`.
+runs the Go tests. `./build.sh release` builds it optimized, for installing. How it's put together is in `AGENTS.md`.
 
 ## License
 

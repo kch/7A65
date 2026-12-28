@@ -1,8 +1,20 @@
 #!/bin/sh
 # Builds tags: checks and tests the Roc parser, regenerates the C glue header,
 # builds the Roc archive, then the Go binary, and runs the Go tests.
+#
+#   ./build.sh           a fast build for working on it (Roc --opt=size, ~3 s)
+#   ./build.sh release   optimized for speed (Roc --opt=speed, ~19 s)
+#
+# Both give the same output; the release binary uses about half the CPU.
+# Roc's quickest mode, --opt=dev, builds an archive Apple's linker rejects
+# on 0.1.0 ("pointer not aligned").
 set -e
 cd "$(dirname "$0")"
+case "${1:-}" in
+  "") opt=size ;;
+  release) opt=speed ;;
+  *) echo "usage: ./build.sh [release]" >&2; exit 64 ;;
+esac
 roc check app.roc
 roc test Bytes.roc
 roc test Model.roc
@@ -23,7 +35,7 @@ case "$(uname -s)-$(uname -m)" in
   *) echo "build.sh: no Roc target for this machine" >&2; exit 1 ;;
 esac
 mkdir -p "lib/$target"
-roc build app.roc --output="$PWD/lib/$target/libapp.a"
+roc build app.roc --opt="$opt" --output="$PWD/lib/$target/libapp.a"
 cd host
 # Go's build cache doesn't see the Roc archive change, so a generated file
 # carrying its hash makes Go relink when it does.
