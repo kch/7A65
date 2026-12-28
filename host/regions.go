@@ -742,7 +742,8 @@ func sparseID3(at func(int64, int64) ([]byte, error), off, n int64) ([]byte, err
 		}
 		data := pos + hLen
 		stop := min(data+size, end)
-		if id := string(h[:idLen]); id == "APIC" || id == "PIC" {
+		id := string(h[:idLen])
+		if id == "APIC" || id == "PIC" {
 			// A compressed, encrypted or unsynchronized picture (or one with a data
 			// length indicator) is read whole, since its stored bytes aren't its data.
 			plain := major == 2 || major == 3 && h[9]&0xC0 == 0 || major == 4 && h[9]&0x0F == 0
@@ -753,7 +754,47 @@ func sparseID3(at func(int64, int64) ([]byte, error), off, n int64) ([]byte, err
 		if err := fill(data, stop); err != nil {
 			return nil, err
 		}
+		// Past the head the bytes stay zero, which the parser would read as a
+		// terminator: a head that doesn't hold the whole MIME type and
+		// description means reading the rest of the frame.
+		if full := min(data+size, end); stop < full && !pictureHeadEnds(buf[data:stop], id == "PIC") {
+			if err := fill(stop, full); err != nil {
+				return nil, err
+			}
+		}
 		pos = data + size
 	}
 	return buf, fill(end, n)
+}
+
+// pictureHeadEnds reports whether head, the start of a picture frame's data,
+// holds the terminators of its MIME type and its description where the
+// parser looks for them. An ID3v2.2 picture names its format in three bytes
+// instead of a MIME type. In UTF-16 (encodings 1 and 2) the description ends
+// with two NULs at an even offset from its start.
+func pictureHeadEnds(head []byte, v22 bool) bool {
+	if len(head) == 0 {
+		return false
+	}
+	desc := 5 // encoding, format, picture type
+	if !v22 {
+		i := bytes.IndexByte(head[1:], 0)
+		if i < 0 {
+			return false
+		}
+		desc = 1 + i + 2 // the MIME type's terminator, then the picture type
+	}
+	if desc > len(head) {
+		return false
+	}
+	d := head[desc:]
+	if enc := head[0]; enc != 1 && enc != 2 {
+		return bytes.IndexByte(d, 0) >= 0
+	}
+	for i := 0; i+1 < len(d); i += 2 {
+		if d[i] == 0 && d[i+1] == 0 {
+			return true
+		}
+	}
+	return false
 }
