@@ -2,9 +2,21 @@
 ## frames and as a clean record. These are plain aliases, so a tag built in
 ## one module matches by its bare tags in another.
 Model :: [].{
+	# Basics: optional values, checked fields and how a repair is named.
 
 	## A value a tag may or may not hold.
 	Opt(a) : [Missing, Known(a)]
+
+	## Known with an Ok's value, Missing for an Err.
+	opt : Try(a, e) -> Opt(a)
+	opt = |t| match t {
+		Ok(v) => Known(v)
+		Err(_) => Missing
+	}
+
+	## A clean field, judged: absent, present and valid, repaired into a valid
+	## value from the raw text (saying how), or present but not usable.
+	Field(a) : [Missing, Known(a), Fixed({ value : a, raw : Str, how : Fix }), Invalid(Str)]
 
 	## How a clean value was repaired from what the tag held.
 	Fix : [
@@ -33,9 +45,21 @@ Model :: [].{
 		UnitRemoved => "unit-removed"
 	}
 
-	## A clean field, judged: absent, present and valid, repaired into a valid
-	## value from the raw text (saying how), or present but not usable.
-	Field(a) : [Missing, Known(a), Fixed({ value : a, raw : Str, how : Fix }), Invalid(Str)]
+	## A repair made while reading a value: the text as the tag declared it,
+	## and how it was fixed.
+	Repair : { raw : Str, how : Fix }
+
+	# The tag as read: its kind, its frames as stored.
+
+	## One tag region, as read.
+	Tag : {
+		kind : Kind,
+		size : U64,
+		flags : List(Str),
+		warnings : List(Str),
+		frames : List(Frame),
+		clean : Clean,
+	}
 
 	## Which kind of tag a region is, carrying only the facts that kind has.
 	## An ID3v1 tag is version 1.1 when its comment's last byte is a track.
@@ -50,26 +74,9 @@ Model :: [].{
 		Unknown,
 	]
 
-	## One tag region, as read.
-	Tag : {
-		kind : Kind,
-		size : U64,
-		flags : List(Str),
-		warnings : List(Str),
-		frames : List(Frame),
-		clean : Clean,
-	}
-
 	## One frame of an ID3v2 tag, or one field of a fixed-layout tag. A frame
 	## that could not be read keeps its ID and size, with warnings saying why.
 	Frame : { id : Str, size : U64, flags : List(Str), warnings : List(Str), fixed : List(Repair), body : Body }
-
-	## A repair made while reading a value: the text as the tag declared it,
-	## and how it was fixed.
-	Repair : { raw : Str, how : Fix }
-
-	## A comment or lyrics: language, description, text.
-	Note : { lang : Str, desc : Str, text : Str }
 
 	## What a frame holds, by what its ID says it is.
 	Body : [
@@ -90,6 +97,75 @@ Model :: [].{
 		Encrypted,
 		Unknown({ preview : Str }),
 	]
+
+	## A comment or lyrics: language, description, text.
+	Note : { lang : Str, desc : Str, text : Str }
+
+	# The clean record: one tag's values, checked, and the types they use.
+
+	## The tag's fields in one shape, whatever kind of tag it came from. The
+	## year and the star count are derived (from the date and the rating), so
+	## they can never disagree with what they come from.
+	Clean : {
+		title : Field(Str),
+		artist : Field(Str),
+		album : Field(Str),
+		album_artist : Field(Str),
+		track : Field(Position),
+		disc : Field(Position),
+		date : Field(Date),
+		genres : List(Str),
+		comment : Field(Str),
+		bpm : Field(U64),
+		key : Field(MusicalKey),
+		energy : Field(U8),
+		## The DJ apps that stored their own data in the file: "Traktor", "Serato".
+		dj_data : List(Str),
+		compilation : Opt(Bool),
+		rating : Opt(Rating),
+		composer : Field(Str),
+		grouping : Field(Str),
+		## Classical works, as iTunes 12.5 and later tag them: the work, and the
+		## movement's name and position within the work.
+		work : Field(Str),
+		movement_name : Field(Str),
+		movement : Field(Position),
+		pictures : U64,
+		lyrics : Bool,
+	}
+
+	## A track or disc position. Either half can be missing on its own:
+	## "3", "3/12" and "/12" all turn up.
+	Position : { number : Opt(U64), total : Opt(U64) }
+
+	## A rating on the scale its tag uses: an ID3 popularimeter byte (0-255),
+	## stars (0-5), or a percentage. Stars derive from any of them. Star
+	## counts and percentages are checked when built, so none is out of range.
+	Rating : [Popm(U8), Stars(StarCount), Percent(Percentage)]
+
+	## A star count, 0 to 5.
+	StarCount :: U8.{
+		from : U8 -> Try(StarCount, [OutOfRange])
+		from = |n| if (n <= 5) Ok(StarCount.(n)) else Err(OutOfRange)
+
+		count : StarCount -> U8
+		count = |StarCount.(n)| n
+
+		is_eq : StarCount, StarCount -> Bool
+		is_eq = |StarCount.(a), StarCount.(b)| a == b
+	}
+
+	## A percentage, 0 to 100.
+	Percentage :: U8.{
+		from : U8 -> Try(Percentage, [OutOfRange])
+		from = |n| if (n <= 100) Ok(Percentage.(n)) else Err(OutOfRange)
+
+		value : Percentage -> U8
+		value = |Percentage.(n)| n
+
+		is_eq : Percentage, Percentage -> Bool
+		is_eq = |Percentage.(a), Percentage.(b)| a == b
+	}
 
 	## A calendar date, only as precise as the tag gives it: a year, a month,
 	## a day, or a day with a time. Built only by `parse`, which checks every
@@ -178,84 +254,6 @@ Model :: [].{
 
 		is_eq : Date, Date -> Bool
 		is_eq = |a, b| Date.to_str(a) == Date.to_str(b)
-	}
-
-	## A date field from a tag's text: Known when it parses, Invalid with the
-	## text when it doesn't, Missing when there is none.
-	date_from : Opt(Str) -> Field(Date)
-	date_from = |raw| match raw {
-		Missing => Missing
-		Known(t) if t.trim() == "" => Missing
-		Known(t) => match Date.parse(t) {
-			Ok(found) => Known(found)
-			Err(_) => Invalid(t.trim())
-		}
-	}
-
-	## "1" or "0" as yes or no; anything else is not set.
-	flag : Opt(Str) -> Opt(Bool)
-	flag = |t| match t {
-		Known(v) if v.trim() == "1" => Known(True)
-		Known(v) if v.trim() == "0" => Known(False)
-		_ => Missing
-	}
-
-	## A warning for each name that appears more than once, such as
-	## "key COMMENT appears 2 times". `noun` names what the names are.
-	repeats : List(Str), Str -> List(Str)
-	repeats = |names, noun| {
-		# A name joins `order` on its second appearance, so the warnings follow
-		# the order in which repeats show up.
-		tally = names.fold(
-			{ counts: Dict.empty(), order: [] },
-			|acc, name| {
-				seen = acc.counts.get(name) ?? 0.U64
-				{ counts: acc.counts.insert(name, seen + 1), order: if (seen == 1) acc.order.append(name) else acc.order }
-			},
-		)
-		tally.order.map(|k| "${noun} ${k} appears ${(tally.counts.get(k) ?? 0).to_str()} times")
-	}
-
-	## The texts whose condition holds, in order: the flags or warnings that apply.
-	texts_if : List((Bool, Str)) -> List(Str)
-	texts_if = |pairs| pairs.keep_if(|(on, _)| on).map(|(_, t)| t)
-
-	## Known with an Ok's value, Missing for an Err.
-	opt : Try(a, e) -> Opt(a)
-	opt = |t| match t {
-		Ok(v) => Known(v)
-		Err(_) => Missing
-	}
-
-	## Values trimmed, empty ones dropped, the rest joined with "; ".
-	joined : List(Str) -> Str
-	joined = |values| Str.join_with(values.map(Str.trim).keep_if(|v| v != ""), "; ")
-
-	## The distinct values, in order, at most max_values of them, so checking
-	## for repeats stays cheap.
-	distinct : List(Str) -> List(Str)
-	distinct = |values| values.fold([], |seen, v| if (seen.len() >= Model.max_values or seen.contains(v)) seen else seen.append(v))
-
-	## An optional value as a field: Known or Missing.
-	field_of : Opt(a) -> Field(a)
-	field_of = |o| match o {
-		Known(v) => Known(v)
-		Missing => Missing
-	}
-
-	## A field's usable value: Known, or the value a fix produced.
-	usable : Field(a) -> Opt(a)
-	usable = |f| match f {
-		Known(v) => Known(v)
-		Fixed({ value: v, .. }) => Known(v)
-		_ => Missing
-	}
-
-	## The clean record's date as text, for output.
-	date_text : Clean -> Opt(Str)
-	date_text = |c| match Model.usable(c.date) {
-		Known(found) => Known(Date.to_str(found))
-		Missing => Missing
 	}
 
 	## A musical key: its tonic as a pitch class (C is 0, C# 1, up to B 11)
@@ -347,6 +345,149 @@ Model :: [].{
 		is_eq = |a, b| MusicalKey.name(a) == MusicalKey.name(b)
 	}
 
+	## A clean record with nothing in it.
+	empty_clean : Clean
+	empty_clean = {
+		title: Missing,
+		artist: Missing,
+		album: Missing,
+		album_artist: Missing,
+		track: Missing,
+		disc: Missing,
+		date: Missing,
+		genres: [],
+		comment: Missing,
+		bpm: Missing,
+		key: Missing,
+		energy: Missing,
+		dj_data: [],
+		compilation: Missing,
+		rating: Missing,
+		composer: Missing,
+		grouping: Missing,
+		work: Missing,
+		movement_name: Missing,
+		movement: Missing,
+		pictures: 0,
+		lyrics: False,
+	}
+
+	# Reading clean values from a tag's text.
+
+	## Text with surrounding spaces dropped, or Missing when nothing is left.
+	text : Str -> Opt(Str)
+	text = |s| if (s.trim() == "") Missing else Known(s.trim())
+
+	## A number from text, ignoring surrounding spaces.
+	number : Str -> Opt(U64)
+	number = |s| match U64.from_str(s.trim()) {
+		Ok(n) => Known(n)
+		Err(_) => Missing
+	}
+
+	## "1" or "0" as yes or no; anything else is not set.
+	flag : Opt(Str) -> Opt(Bool)
+	flag = |t| match t {
+		Known(v) if v.trim() == "1" => Known(True)
+		Known(v) if v.trim() == "0" => Known(False)
+		_ => Missing
+	}
+
+	## An optional value as a field: Known or Missing.
+	field_of : Opt(a) -> Field(a)
+	field_of = |o| match o {
+		Known(v) => Known(v)
+		Missing => Missing
+	}
+
+	## A field's usable value: Known, or the value a fix produced.
+	usable : Field(a) -> Opt(a)
+	usable = |f| match f {
+		Known(v) => Known(v)
+		Fixed({ value: v, .. }) => Known(v)
+		_ => Missing
+	}
+
+	## A track or disc position from text: "3", "3/12" or "/12". Each half
+	## is digits or empty, and 0 counts as unset. Anything else, such as a
+	## vinyl side "A1" or "3/x", is Invalid with the text.
+	position : Opt(Str) -> Field(Position)
+	position = |t| match t {
+		Missing => Missing
+		Known(raw) if raw.trim() == "" => Missing
+		Known(raw) => {
+			s = raw.trim()
+			(a, b) = match s.split_first("/") {
+				Ok({ before, after }) => (before.trim(), after.trim())
+				Err(_) => (s, "")
+			}
+			match (Model.part(a), Model.part(b)) {
+				(Ok(n), Ok(total)) => Model.position_of(n, total)
+				_ => Invalid(s)
+			}
+		}
+	}
+
+	## One half of a position: empty or 0 is unset, digits are a number,
+	## anything else is an error.
+	part : Str -> Try(Opt(U64), [NotDigits])
+	part = |s| {
+		if s == "" return Ok(Missing)
+		if !s.to_utf8().all(|x| x >= '0' and x <= '9') return Err(NotDigits)
+		match U64.from_str(s) {
+			Ok(0) => Ok(Missing)
+			Ok(n) => Ok(Known(n))
+			Err(_) => Err(NotDigits)
+		}
+	}
+
+	## A position field from its two halves: Missing when both are unset.
+	position_of : Opt(U64), Opt(U64) -> Field(Position)
+	position_of = |n, total| match (n, total) {
+		(Missing, Missing) => Missing
+		_ => Known({ number: n, total })
+	}
+
+	## A position field's number, when it has a usable one.
+	number_of : Field(Position) -> Opt(U64)
+	number_of = |f| match Model.usable(f) {
+		Known(p) => p.number
+		Missing => Missing
+	}
+
+	## A position field's total, when it has a usable one.
+	total_of : Field(Position) -> Opt(U64)
+	total_of = |f| match Model.usable(f) {
+		Known(p) => p.total
+		Missing => Missing
+	}
+
+	## A date field from a tag's text: Known when it parses, Invalid with the
+	## text when it doesn't, Missing when there is none.
+	date_from : Opt(Str) -> Field(Date)
+	date_from = |raw| match raw {
+		Missing => Missing
+		Known(t) if t.trim() == "" => Missing
+		Known(t) => match Date.parse(t) {
+			Ok(found) => Known(found)
+			Err(_) => Invalid(t.trim())
+		}
+	}
+
+	## The clean record's date as text, for output.
+	date_text : Clean -> Opt(Str)
+	date_text = |c| match Model.usable(c.date) {
+		Known(found) => Known(Date.to_str(found))
+		Missing => Missing
+	}
+
+	## The year of a clean record's date.
+	clean_year : Clean -> Opt(U64)
+	clean_year = |c| match Model.usable(c.date) {
+		Known(found) => Known(Date.year(found))
+		Missing => Missing
+	}
+
 	## A key field from tag text.
 	key_from : Opt(Str) -> Field(MusicalKey)
 	key_from = |raw| match raw {
@@ -413,146 +554,6 @@ Model :: [].{
 		}
 	}
 
-	## A rating on the scale its tag uses: an ID3 popularimeter byte (0-255),
-	## stars (0-5), or a percentage. Stars derive from any of them. Star
-	## counts and percentages are checked when built, so none is out of range.
-	Rating : [Popm(U8), Stars(StarCount), Percent(Percentage)]
-
-	## A star count, 0 to 5.
-	StarCount :: U8.{
-		from : U8 -> Try(StarCount, [OutOfRange])
-		from = |n| if (n <= 5) Ok(StarCount.(n)) else Err(OutOfRange)
-
-		count : StarCount -> U8
-		count = |StarCount.(n)| n
-
-		is_eq : StarCount, StarCount -> Bool
-		is_eq = |StarCount.(a), StarCount.(b)| a == b
-	}
-
-	## A percentage, 0 to 100.
-	Percentage :: U8.{
-		from : U8 -> Try(Percentage, [OutOfRange])
-		from = |n| if (n <= 100) Ok(Percentage.(n)) else Err(OutOfRange)
-
-		value : Percentage -> U8
-		value = |Percentage.(n)| n
-
-		is_eq : Percentage, Percentage -> Bool
-		is_eq = |Percentage.(a), Percentage.(b)| a == b
-	}
-
-	## A track or disc position. Either half can be missing on its own:
-	## "3", "3/12" and "/12" all turn up.
-	Position : { number : Opt(U64), total : Opt(U64) }
-
-	## The tag's fields in one shape, whatever kind of tag it came from. The
-	## year and the star count are derived (from the date and the rating), so
-	## they can never disagree with what they come from.
-	Clean : {
-		title : Field(Str),
-		artist : Field(Str),
-		album : Field(Str),
-		album_artist : Field(Str),
-		track : Field(Position),
-		disc : Field(Position),
-		date : Field(Date),
-		genres : List(Str),
-		comment : Field(Str),
-		bpm : Field(U64),
-		key : Field(MusicalKey),
-		energy : Field(U8),
-		## The DJ apps that stored their own data in the file: "Traktor", "Serato".
-		dj_data : List(Str),
-		compilation : Opt(Bool),
-		rating : Opt(Rating),
-		composer : Field(Str),
-		grouping : Field(Str),
-		## Classical works, as iTunes 12.5 and later tag them: the work, and the
-		## movement's name and position within the work.
-		work : Field(Str),
-		movement_name : Field(Str),
-		movement : Field(Position),
-		pictures : U64,
-		lyrics : Bool,
-	}
-
-	## The most distinct values kept for one field, such as genres.
-	max_values : U64
-	max_values = 64
-
-	## A number from text, ignoring surrounding spaces.
-	number : Str -> Opt(U64)
-	number = |s| match U64.from_str(s.trim()) {
-		Ok(n) => Known(n)
-		Err(_) => Missing
-	}
-
-	## Text with surrounding spaces dropped, or Missing when nothing is left.
-	text : Str -> Opt(Str)
-	text = |s| if (s.trim() == "") Missing else Known(s.trim())
-
-	## A track or disc position from text: "3", "3/12" or "/12". Each half
-	## is digits or empty, and 0 counts as unset. Anything else, such as a
-	## vinyl side "A1" or "3/x", is Invalid with the text.
-	position : Opt(Str) -> Field(Position)
-	position = |t| match t {
-		Missing => Missing
-		Known(raw) if raw.trim() == "" => Missing
-		Known(raw) => {
-			s = raw.trim()
-			(a, b) = match s.split_first("/") {
-				Ok({ before, after }) => (before.trim(), after.trim())
-				Err(_) => (s, "")
-			}
-			match (Model.part(a), Model.part(b)) {
-				(Ok(n), Ok(total)) => Model.position_of(n, total)
-				_ => Invalid(s)
-			}
-		}
-	}
-
-	## One half of a position: empty or 0 is unset, digits are a number,
-	## anything else is an error.
-	part : Str -> Try(Opt(U64), [NotDigits])
-	part = |s| {
-		if s == "" return Ok(Missing)
-		if !s.to_utf8().all(|x| x >= '0' and x <= '9') return Err(NotDigits)
-		match U64.from_str(s) {
-			Ok(0) => Ok(Missing)
-			Ok(n) => Ok(Known(n))
-			Err(_) => Err(NotDigits)
-		}
-	}
-
-	## A position field from its two halves: Missing when both are unset.
-	position_of : Opt(U64), Opt(U64) -> Field(Position)
-	position_of = |n, total| match (n, total) {
-		(Missing, Missing) => Missing
-		_ => Known({ number: n, total })
-	}
-
-	## A position field's number, when it has a usable one.
-	number_of : Field(Position) -> Opt(U64)
-	number_of = |f| match Model.usable(f) {
-		Known(p) => p.number
-		Missing => Missing
-	}
-
-	## A position field's total, when it has a usable one.
-	total_of : Field(Position) -> Opt(U64)
-	total_of = |f| match Model.usable(f) {
-		Known(p) => p.total
-		Missing => Missing
-	}
-
-	## The year of a clean record's date.
-	clean_year : Clean -> Opt(U64)
-	clean_year = |c| match Model.usable(c.date) {
-		Known(found) => Known(Date.year(found))
-		Missing => Missing
-	}
-
 	## Stars from a rating on any scale; a percentage rounds to the nearest fifth.
 	stars : Rating -> U8
 	stars = |r| match r {
@@ -581,6 +582,43 @@ Model :: [].{
 		_ => 5
 	}
 
+	# Lists of text.
+
+	## Values trimmed, empty ones dropped, the rest joined with "; ".
+	joined : List(Str) -> Str
+	joined = |values| Str.join_with(values.map(Str.trim).keep_if(|v| v != ""), "; ")
+
+	## The distinct values, in order, at most max_values of them, so checking
+	## for repeats stays cheap.
+	distinct : List(Str) -> List(Str)
+	distinct = |values| values.fold([], |seen, v| if (seen.len() >= Model.max_values or seen.contains(v)) seen else seen.append(v))
+
+	## A warning for each name that appears more than once, such as
+	## "key COMMENT appears 2 times". `noun` names what the names are.
+	repeats : List(Str), Str -> List(Str)
+	repeats = |names, noun| {
+		# A name joins `order` on its second appearance, so the warnings follow
+		# the order in which repeats show up.
+		tally = names.fold(
+			{ counts: Dict.empty(), order: [] },
+			|acc, name| {
+				seen = acc.counts.get(name) ?? 0.U64
+				{ counts: acc.counts.insert(name, seen + 1), order: if (seen == 1) acc.order.append(name) else acc.order }
+			},
+		)
+		tally.order.map(|k| "${noun} ${k} appears ${(tally.counts.get(k) ?? 0).to_str()} times")
+	}
+
+	## The texts whose condition holds, in order: the flags or warnings that apply.
+	texts_if : List((Bool, Str)) -> List(Str)
+	texts_if = |pairs| pairs.keep_if(|(on, _)| on).map(|(_, t)| t)
+
+	## The most distinct values kept for one field, such as genres.
+	max_values : U64
+	max_values = 64
+
+	# Frames.
+
 	## A frame's picture, when it holds one.
 	picture_of : Frame -> Try({ mime : Str, kind : U32, desc : Str, size : U64, data : List(U8) }, [NotPicture])
 	picture_of = |f| match f.body {
@@ -592,32 +630,6 @@ Model :: [].{
 	unknown : List(U8), Str -> Tag
 	unknown = |bytes, why| { kind: Unknown, size: bytes.len(), flags: [], warnings: [why], frames: [], clean: Model.empty_clean }
 
-	## A clean record with nothing in it.
-	empty_clean : Clean
-	empty_clean = {
-		title: Missing,
-		artist: Missing,
-		album: Missing,
-		album_artist: Missing,
-		track: Missing,
-		disc: Missing,
-		date: Missing,
-		genres: [],
-		comment: Missing,
-		bpm: Missing,
-		key: Missing,
-		energy: Missing,
-		dj_data: [],
-		compilation: Missing,
-		rating: Missing,
-		composer: Missing,
-		grouping: Missing,
-		work: Missing,
-		movement_name: Missing,
-		movement: Missing,
-		pictures: 0,
-		lyrics: False,
-	}
 }
 
 expect Model.position(Known("3/12")) == Known({ number: Known(3), total: Known(12) })
