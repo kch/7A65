@@ -201,6 +201,21 @@ All fixtures are synthetic. Never commit real music or real tags.
 - American spelling. No em dashes in comments, docs or commit messages.
 - Commits: one change each, the message says what and why.
 
+## Problems and notes
+
+`--check` reports problems; `--check --notes` adds notes. Both come from
+the JSON, in `host/tag.go`: `problems()` and `notes()`.
+
+- A problem is something wrong with the tag: a warning on a tag or frame,
+  a repaired (`Fixed`) or unusable (`Invalid`) clean field, a field too big
+  to read. Any problem makes `--check` exit 65.
+- A note is worth knowing but not wrong: a tag in an unusual place, a frame
+  stored compressed or encrypted (kept, not decoded). Notes never change
+  the exit status.
+
+A new check goes in one or the other by that test: would a careful tagger
+have written this? If not, it's a problem.
+
 ## Exit codes
 
 BSD `sysexits`, chosen in `host/tag.go`: 0 ok, 64 usage, 65 problems found
