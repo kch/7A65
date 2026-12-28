@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
+	"strings"
 )
 
 const usage = `usage: id3 [--json | --color] [--brief [--cover]] FILE...
@@ -41,7 +43,7 @@ func run(args []string, stdout, stderr io.Writer, terminal bool) int {
 	for i, a := range args {
 		switch a {
 		case "-h", "--help":
-			fmt.Fprint(stdout, usage)
+			fmt.Fprint(stdout, help(usage, terminal))
 			return 0
 		case "--json":
 			text = false
@@ -93,6 +95,30 @@ func run(args []string, stdout, stderr io.Writer, terminal bool) int {
 	}
 	return status
 }
+
+// help is the usage text, colored for a terminal: the usage line's command
+// bold, flags cyan, their placeholders dim.
+func help(text string, color bool) string {
+	if !color {
+		return text
+	}
+	p := newPalette(true)
+	lines := strings.Split(text, "\n")
+	for i, l := range lines {
+		switch {
+		case strings.HasPrefix(l, "usage: "):
+			rest := strings.TrimPrefix(l, "usage: id3")
+			lines[i] = p.dim + "usage: " + p.reset + p.bold + "id3" + p.reset + flagSpans.ReplaceAllString(rest, p.cyan+"$0"+p.reset)
+		case strings.HasPrefix(l, "  -"):
+			flag, desc, _ := strings.Cut(strings.TrimPrefix(l, "  "), " ")
+			lines[i] = "  " + p.cyan + flag + p.reset + " " + desc
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// flagSpans matches the flags in the usage line.
+var flagSpans = regexp.MustCompile(`--?[a-z]+`)
 
 func isTerminal(f *os.File) bool {
 	st, err := f.Stat()
