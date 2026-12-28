@@ -174,8 +174,8 @@ func pastZeros(f io.ReaderAt, s regions.Span) (int64, error) {
 }
 
 // readAudio asks the Roc reader about a file's audio: a FLAC file's
-// metadata with the size of its audio frames, an MP4 file's moov box, or a
-// part for each stretch of MPEG audio (see streamPart). found is in file
+// metadata with the size of its audio frames, an MP4 file's moov box (none
+// without it), or a part for each stretch of MPEG audio (see streamPart). found is in file
 // order; regions in the middle of the audio split it. It returns the
 // reader's JSON, empty when it found no audio.
 func readAudio(f io.ReaderAt, l regions.Layout, found []regions.Region, deep bool) ([]byte, error) {
@@ -184,6 +184,11 @@ func readAudio(f io.ReaderAt, l regions.Layout, found []regions.Region, deep boo
 	}
 	if i := slices.IndexFunc(found, func(r regions.Region) bool { return r.Kind == regions.MP4 }); i >= 0 {
 		return askAudio(f, []audioPart{{bytes: found[i].Bytes}})
+	}
+	// An MP4 file whose moov box wasn't read has no audio to tell; its
+	// boxes are not MPEG audio.
+	if l.MP4 {
+		return nil, nil
 	}
 	var parts []audioPart
 	var raw []byte

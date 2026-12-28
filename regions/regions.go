@@ -166,15 +166,17 @@ func (s Span) Len() int64 { return s.End - s.Start }
 
 // Layout is what Scan finds in a file: its tag regions, notes on odd
 // layouts, the span between the tags found at its start (ID3v2, APE, FLAC
-// metadata) and those found at its end, and the HeadLen bytes from the
-// start of that span, which run past its end when it is shorter, into the
-// tags at the end. In an MP3 or FLAC file the span is the audio; in an MP4
-// file it holds the boxes.
+// metadata) and those found at its end, the HeadLen bytes from the start
+// of that span, which run past its end when it is shorter, into the tags
+// at the end, and whether the file is MP4 (an ftyp box first). In an MP3
+// or FLAC file the span is the audio; in an MP4 file it holds the boxes,
+// and the audio is what its moov box says, or unknown without one.
 type Layout struct {
 	Regions []Region
 	Notes   []string
 	Between Span
 	Head    []byte
+	MP4     bool
 }
 
 // HeadLen is how much of the span between the tags Scan reads: room for an
@@ -462,12 +464,13 @@ func Scan(f io.ReaderAt, size int64, skipPictures bool) (Layout, error) {
 			notes = slices.Delete(notes, gapNote, gapNote+1)
 		}
 	}
+	mp4 := false
 	if startEnd+boxHeader <= size {
 		h, err := at(startEnd, boxHeader)
 		if err != nil {
 			return Layout{}, err
 		}
-		if string(h[4:8]) == "ftyp" {
+		if mp4 = string(h[4:8]) == "ftyp"; mp4 {
 			tailAt := end
 			moov, tailOK, mp4Notes, err := findMoov(at, startEnd, size, tailAt)
 			if err != nil {
@@ -485,7 +488,7 @@ func Scan(f io.ReaderAt, size int64, skipPictures bool) (Layout, error) {
 	for i := len(tail) - 1; i >= 0; i-- {
 		regions = append(regions, tail[i])
 	}
-	return Layout{regions, notes, Span{startEnd, max(end, startEnd)}, head}, nil
+	return Layout{regions, notes, Span{startEnd, max(end, startEnd)}, head, mp4}, nil
 }
 
 // An APE header or footer, where its size and flags sit, and the flags that

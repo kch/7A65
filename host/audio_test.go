@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -80,6 +81,16 @@ func TestAudioFarIn(t *testing.T) {
 		if a := runJSON(t, path)[0].Audio; a == nil || num(a.Frames) != 10 || a.How != "xing" {
 			t.Errorf("%s: audio %+v", name, a)
 		}
+	}
+}
+
+// An MP4 file whose moov box isn't read has no audio object, though its
+// boxes hold bytes that read as MPEG frames.
+func TestMP4WithoutMoovHasNoAudio(t *testing.T) {
+	path := writeFile(t, "nomoov.m4a", mp4Ftyp, mp4Box("mdat", stream(100)))
+	r := runJSON(t, path)[0]
+	if r.Audio != nil || !slices.Contains(r.Notes, "MP4 file with no moov box") {
+		t.Errorf("audio %+v, notes %q", r.Audio, r.Notes)
 	}
 }
 
