@@ -107,18 +107,13 @@ from a spinning disk.
 
 ## Building
 
-Needs Roc and Go. From this folder:
+Needs Roc 0.1.0 (setup in `AGENTS.md`) and Go. From this folder:
 
     ./build.sh
 
 That checks and tests the Roc code, builds the library and `./tags`, and
 runs the Go tests. How it's put together is in `AGENTS.md`.
 
-## Not yet
+## License
 
-- Writing tags
-- Ogg Vorbis and Opus files
-- Decompressing compressed ID3 frames
-- Pictures stored inside APE tags or as base64 in FLAC comments
-- Combining several tags into one answer: that belongs to a later tool that
-  also weighs your music library's own records
+MIT, see `LICENSE`. By Caio Chassot.
