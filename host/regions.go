@@ -697,7 +697,12 @@ func sparseID3(at func(int64, int64) ([]byte, error), off, n int64) ([]byte, err
 	}
 	pos := int64(10)
 	if major >= 3 && flags&0x40 != 0 {
-		if err := fill(10, min(end, 14)); err != nil {
+		// An extended header's size field that doesn't fit in the tag leaves
+		// the parser nothing to walk; the whole tag is its own answer.
+		if end < 14 {
+			return buf, fill(10, n)
+		}
+		if err := fill(10, 14); err != nil {
 			return nil, err
 		}
 		ext := int64(binary.BigEndian.Uint32(buf[10:14])) + 4
