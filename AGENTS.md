@@ -41,15 +41,18 @@ Two ideas shape the code, in Roc and in Go alike:
 ## Shape
 
     file ──► Go host: find byte regions ──► Roc: parse each region ──► JSON ──► Go: print
-                (never reads audio)            (pure, bounds-checked)
+            (reads only the audio's start)     (pure, bounds-checked)
 
 - **Go host (`host/`)** opens the file, finds where each tag sits (with the
   `regions` package), reads only those bytes, and hands each region to
-  Roc. It decodes the JSON into typed structs and prints the full, brief,
-  check or JSON view, with the cover.
+  Roc. For the audio it hands Roc the first bytes after the tags at the
+  start (an MP3's first frames), a FLAC file's metadata or an MP4 file's
+  moov box, with the size of the audio. It decodes the JSON into typed
+  structs and prints the full, brief, check or JSON view, with the cover.
 - **Roc** parses one region at a time and returns JSON. It never sees a path
-  or does I/O. Two entry points cross into C: `roc_parse` (bytes in, JSON
-  out) and `roc_cover` (bytes in, picture bytes out).
+  or does I/O. Three entry points cross into C: `roc_parse` (bytes in, JSON
+  out), `roc_cover` (bytes in, picture bytes out) and `roc_audio` (audio
+  parts in, the `audio` object's JSON out, empty when there is none).
 - `host/roc_runtime.c` holds the Roc runtime symbols and the calls into Roc.
   `host/roc_archive.go` is generated: it holds the archive's hash so Go
   relinks when the Roc library changes.
@@ -58,7 +61,8 @@ Two ideas shape the code, in Roc and in Go alike:
 
 - `Model.roc`: every shared type (`Tag`, `Frame`, `Body`, `TextValue`,
   `TextEncoding`, `Clean`, `Field`, `Fix`, `Date`, `MusicalKey`, `Rating`,
-  `Position`) and the helpers that build clean values. Read this first.
+  `Position`, and for the audio `Audio`, `MpegStream`, `Duration`) and the
+  helpers that build clean values. Read this first.
 - `Bytes.roc`: reading numbers and text out of bytes, encodings, and the
   encoding repairs shared by every format.
 - `Tags.roc`: picks the parser by magic bytes, runs the UTF-8 repair pass for
@@ -69,6 +73,10 @@ Two ideas shape the code, in Roc and in Go alike:
   TRAKTOR4, a tree of chunks, decoded into `Model.TraktorAnalysis`. `Id3`
   calls it; damage anywhere makes the whole reading an error, and the frame
   stays `Owned` with a warning.
+- `Mpeg.roc`: MPEG audio frame headers, the info frame (Xing, Info or
+  VBRI) in the first frame and the LAME tag after it. `Audio.roc` reads the
+  parts the host sends for `roc_audio`, hands each to `Mpeg`, `Mp4.audio`
+  or `Flac.audio` by its magic, and writes the `audio` JSON.
 - `JsonOut.roc` escapes and assembles JSON; `Names.roc` holds the genre,
   picture type and ID3v2.2 frame ID tables.
 
@@ -111,6 +119,13 @@ unsigned arithmetic uses `Bytes.sat_sub` where it could go below zero.
   `Millis`, Traktor's floats kept as stored, which take only finite values.
 - Where the source has a limited set of variants (tag kinds, APE versions),
   use a union, not a number or a string.
+- `Audio`: one MPEG stream, two or more joined (`Joined` holds a first, a
+  second and the rest, so it can't hold fewer), an MP4 sound track or a
+  FLAC stream. An MPEG stream's `MpegLength` says how its length is known:
+  `Counted` by its info frame, `Sized` from its bytes with no info frame,
+  or `PastInfo` when the audio runs clearly past what the info frame
+  counts; the JSON's `how` follows from it. `Duration` is opaque, a length
+  in units of a scale that is never 0.
 
 ## Region finding (Go)
 
@@ -119,6 +134,11 @@ The package `regions` (`regions/regions.go`, import path
 can import it. It only reads; it never prints or exits. `Find` gives the
 regions and notes, `MidTags` the tags in the middle. Each `Region` has its
 offset, its bytes and its `Kind` (ID3v2, APE, FLAC metadata, MP4 moov...).
+`Scan` also gives the span between the tags at the start and those at the
+end (`Between`, the audio in an MP3 or FLAC file) and its first 4 KB
+(`Head`), read right after the tags at the start, where `Find` reads
+anyway. The host reads more only when the head shows no MPEG frame, and
+for each stretch of audio after a tag in the middle with `--deep`.
 
 `Find` looks for, in order: stacked ID3v2 tags at the start (and one more
 after a gap of up to 4 KB), an APE header or FLAC metadata or an MP4 `moov`
@@ -241,7 +261,9 @@ the JSON, in `host/tag.go`: `problems()` and `notes()`.
   stored compressed or encrypted (kept, not decoded), a picture frame that
   runs past its image's end (an older tag's frames buried after it; the
   host reads a picture frame whole only when its last bytes aren't an image
-  end marker). Notes never change the exit status.
+  end marker), MP3 audio that runs past what its info frame counts (the
+  `audio` object's `info_frame`, as in a joined file). Notes never change
+  the exit status.
 
 A new check goes in one or the other by that test: would a careful tagger
 have written this? If not, it's a problem.

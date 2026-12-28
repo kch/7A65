@@ -30,16 +30,18 @@ readable view without color, in a pipe or a file, use `--text`:
 
 ## The views
 
-**Full** (the default) shows the clean fields first, then every tag in the
-file with all of its frames, so you can see what each tag says on its own.
+**Full** (the default) shows a line for the audio and the clean fields
+first, then every tag in the file with all of its frames, so you can see
+what each tag says on its own.
 
 **Brief** (`--brief`) shows what a music app would: title, artist, album,
 album artist, track and disc, year, genre, composer, grouping, work and
 movement, comment, rating, plus a DJ section with key (as "Am · 8A"), BPM,
 energy and any DJ software data. Traktor's own analysis of an MP3 gets a
 line of its own: its tempo, key, cue points and loops, and the day it was
-analyzed. Fields that were repaired are listed at the bottom; values that
-couldn't be read are shown in red.
+analyzed. A line for the audio follows the fields, and the fields that were
+repaired are listed at the bottom; values that couldn't be read are shown in
+red.
 
 **Cover** (`--cover`, with `--brief`) draws the front cover in a square box
 to the left. It works in kitty, Ghostty, WezTerm, iTerm2, Rex and other
@@ -54,6 +56,37 @@ with problems, each problem naming the tag it was found in:
 With `--notes` it also lists things that aren't wrong, such as a frame stored
 compressed, which `tags` keeps as is (the JSON carries the zlib data for
 anyone who wants to inflate it). Notes never change the exit status.
+
+## Audio
+
+Beside the tags, `tags` says what the audio is: its format, bit rate,
+sample rate, channels and length, and the encoder when the file names one.
+The brief view gives it one line:
+
+    Audio         MP3 256 kbps VBR · 44.1 kHz stereo · 7:20.7
+
+In the JSON it is the `audio` object, after `path` and `size`:
+
+    "audio": {"format": "mp3", "version": "MPEG-1 Layer III",
+      "sample_rate": 44100, "channels": 2, "mode": "joint stereo",
+      "bitrate": 256, "vbr": true, "frames": 16872, "duration_ms": 440738,
+      "encoder": "LAME3.100", "how": "xing"}
+
+`bitrate` is in kbps, the average when `vbr` is true. `how` says where the
+numbers come from:
+
+- `xing`: an MP3's info frame (Xing, Info or VBRI), which counts its frames
+- `estimate`: an MP3 without one, from the audio's size and the first
+  frame's bit rate; exact for a constant bit rate
+- `moov`: an MP4 file's sound track, with `bits` for ALAC
+- `streaminfo`: a FLAC file's STREAMINFO, which also gives `bits` and
+  `samples`
+
+What a file doesn't say is left out. When an MP3's audio runs well past what
+its info frame counts, as when two files were joined, the length is
+estimated from the size, `info_frame` holds what the frame counts, and
+`--check --notes` mentions it. With `--deep`, tags in the middle split the
+audio: `streams` lists each part, and the length is their sum.
 
 ## What it reads
 
@@ -105,7 +138,8 @@ When several things go wrong, the most serious one wins.
     --check     quiet for good files, one line for the rest
     --notes     with --check, also list what isn't wrong but worth knowing:
                 tags in odd places, frames stored compressed or encrypted,
-                cover pictures holding an older tag's leftovers
+                cover pictures holding an older tag's leftovers, audio
+                running past what its info frame counts
     --json      JSON even on a terminal
     --text      readable text with no color, even when piped
     --color     colored text even when piped or with NO_COLOR set
@@ -115,8 +149,8 @@ When several things go wrong, the most serious one wins.
 
 ## Speed
 
-It reads only the tags, never the audio, and skips picture data unless you
-ask for the cover. A library of about 40,000 MP3s takes well under a minute
+It reads the tags and, right after them, the first 4 KB of audio, and skips
+picture data unless you ask for the cover. A library of about 40,000 MP3s takes well under a minute
 from a spinning disk.
 
 ## Building
