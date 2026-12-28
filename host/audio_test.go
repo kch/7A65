@@ -83,7 +83,7 @@ func TestJoinedAudio(t *testing.T) {
 		t.Errorf("--check: exit %d, %q", code, out.String())
 	}
 	code := run([]string{"--check", "--notes", path}, &out, &errs, false)
-	if want := "note: audio runs past the 122.6 KB its info frame counts, maybe a joined file"; code != 0 || !strings.Contains(out.String(), want) {
+	if want := "note: audio runs 81.9 KB (about 5 s) past what its info frame counts (0:07.8), maybe a joined file"; code != 0 || !strings.Contains(out.String(), want) {
 		t.Errorf("--check --notes: exit %d, %q", code, out.String())
 	}
 	out.Reset()
@@ -98,6 +98,32 @@ func TestJoinedAudio(t *testing.T) {
 	}
 	if line := audioLine(*d); line != "MP3 128 kbps · 44.1 kHz stereo · 0:13.1 · 2 streams" {
 		t.Errorf("deep line %q", line)
+	}
+}
+
+// Audio past what its info frame counts, with no tag between, is estimated
+// from its size; the info frame's count and length are kept, and the note
+// says how far past them the audio runs.
+func TestPastInfoAudio(t *testing.T) {
+	path := writeFile(t, "past.mp3", v23Tag(frame23("TIT2", text("Past"))), mpegFrame(infoTag(10, 11*417)), bytes.Repeat(mpegFrame(nil), 300), v1("V1 Title", 4, 17))
+	a := runJSON(t, path)[0].Audio
+	if a == nil || a.How != "estimate" || a.InfoFrame == nil || num(a.InfoFrame.DurationMS) != 261 || a.InfoFrame.BytesPast != 120930 {
+		t.Fatalf("audio %+v", a)
+	}
+	var out, errs bytes.Buffer
+	run([]string{"--check", "--notes", path}, &out, &errs, false)
+	if want := "note: audio runs 118.1 KB (about 7 s) past what its info frame counts (0:00.3), maybe a joined file"; !strings.Contains(out.String(), want) {
+		t.Errorf("--check --notes: %q", out.String())
+	}
+	out.Reset()
+	run([]string{"--text", path}, &out, &errs, false)
+	if !strings.Contains(out.String(), "  audio MP3 128 kbps · 44.1 kHz stereo · 0:07.1 (estimated from its size; its info frame says 0:00.3)\n") {
+		t.Errorf("full view:\n%s", out.String())
+	}
+	out.Reset()
+	run([]string{"--text", "--brief", path}, &out, &errs, false)
+	if !strings.Contains(out.String(), "Audio         MP3 128 kbps · 44.1 kHz stereo · 0:07.1\n") {
+		t.Errorf("brief:\n%s", out.String())
 	}
 }
 

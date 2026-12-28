@@ -857,23 +857,30 @@ Model :: [].{
 	## frame names, and how long it is.
 	MpegStream : { header : MpegHeader, encoder : Opt(Str), length : MpegLength }
 
-	## How an MPEG stream's length is known. `Counted` takes the frames and
-	## bytes its info frame counts, and the encoder delay and padding when a
-	## LAME tag gives them; `bytes` comes from the audio's size when the info
-	## frame leaves it out. `Sized` has no info frame: the audio's bytes from
-	## the first frame, and whether the first frames' bit rates differ.
-	## `Walked` has no info frame either, but every frame header was read,
-	## as --deep does: the frames of the stream and the bytes they take,
-	## whether their bit rates differ, the bytes skipped between broken
-	## frames, and how the stream ends. `PastInfo` has an info frame that
-	## counts clearly fewer bytes than the audio holds, as when two files are
-	## joined: the audio's bytes, and what the info frame counts.
+	## How an MPEG stream's length is known. `Counted` takes what its info
+	## frame counts. `Sized` has no info frame: the audio's bytes from the
+	## first frame, and whether the first frames' bit rates differ. `Walked`
+	## has no info frame either, but every frame header was read, as --deep
+	## does. `PastInfo` has an info frame that counts clearly fewer bytes
+	## than the audio holds, as when two files are joined: the audio's
+	## bytes, and what the info frame counts.
 	MpegLength : [
-		Counted({ info : InfoFrame, frames : U64, bytes : U64, gap : Opt(Gap) }),
+		Counted(InfoCount),
 		Sized({ bytes : U64, vbr : Bool }),
-		Walked({ frames : U64, bytes : U64, vbr : Bool, skipped : U64, tail : MpegTail }),
-		PastInfo({ bytes : U64, info : InfoFrame, frames : U64, counted : U64 }),
+		Walked(MpegWalk),
+		PastInfo({ bytes : U64, claim : InfoCount }),
 	]
+
+	## What an info frame counts: its kind, the frames after it, the bytes
+	## of the stream (the info frame included), taken from the audio's size
+	## when it leaves them out, and the encoder delay and padding when a
+	## LAME tag gives them.
+	InfoCount : { info : InfoFrame, frames : U64, bytes : U64, gap : Opt(Gap) }
+
+	## A stream read frame header by frame header: its frames and the bytes
+	## they take, whether their bit rates differ, the bytes skipped between
+	## broken frames, and how the stream ends.
+	MpegWalk : { frames : U64, bytes : U64, vbr : Bool, skipped : U64, tail : MpegTail }
 
 	## What follows a stream's last whole frame: nothing, bytes that hold
 	## no frame, or a frame cut short by the end of the audio, and how many

@@ -184,7 +184,7 @@ Mpeg :: [].{
 	## decoded. Where no header of the stream sits, the walk goes on at the
 	## next frame `frame_from` finds and counts the bytes skipped; when there
 	## is none, the rest is junk.
-	walk : List(U8), U64, Model.MpegHeader -> { frames : U64, bytes : U64, vbr : Bool, skipped : U64, tail : Model.MpegTail }
+	walk : List(U8), U64, Model.MpegHeader -> Model.MpegWalk
 	walk = |b, at, first| {
 		var $pos = at
 		var $frames = 0
@@ -385,8 +385,9 @@ Mpeg :: [].{
 					Known(n) if n > 0 => n
 					_ => bytes
 				}
-				if bytes > counted + Mpeg.past_margin(counted) return Ok({ header: first, encoder, length: PastInfo({ bytes, info: kind, frames, counted }) })
-				Ok({ header: first, encoder, length: Counted({ info: kind, frames, bytes: counted, gap }) })
+				claim = { info: kind, frames, bytes: counted, gap }
+				if bytes <= counted + Mpeg.past_margin(counted) return Ok({ header: first, encoder, length: Counted(claim) })
+				Ok({ header: first, encoder, length: PastInfo({ bytes, claim }) })
 			}
 			# Decoders skip an info frame, which holds no sound, so a walk
 			# starts past it.
@@ -402,20 +403,34 @@ Mpeg :: [].{
 	duration = |s| {
 		h = s.header
 		match s.length {
-			Counted({ frames, gap, .. }) => {
-				samples = frames * Mpeg.samples_per_frame(h)
-				trimmed = match gap {
-					Known({ delay, padding }) => Bytes.sat_sub(samples, delay + padding)
-					Missing => samples
-				}
-				Model.Duration.from(trimmed, h.sample_rate)
-			}
+			Counted(claim) => Mpeg.claimed(h, claim)
 			Walked({ frames, .. }) => Model.Duration.from(frames * Mpeg.samples_per_frame(h), h.sample_rate)
 			Sized({ bytes, .. }) => Model.Duration.from(bytes * 8, h.kbps * 1000)
 			# The info frame's average bit rate, in bits per second; its frames
 			# are more than 0 in a PastInfo length.
-			PastInfo({ bytes, frames, counted, .. }) => Model.Duration.from(bytes * 8, counted * 8 * h.sample_rate // (frames * Mpeg.samples_per_frame(h)))
+			PastInfo({ bytes, claim }) => Model.Duration.from(bytes * 8, claim.bytes * 8 * h.sample_rate // (claim.frames * Mpeg.samples_per_frame(h)))
 		}
+	}
+
+	## The length an info frame counts in a stream whose frames have the
+	## header `h`: its frames less the encoder delay and padding.
+	claimed : Model.MpegHeader, Model.InfoCount -> Try(Model.Duration, [NoScale])
+	claimed = |h, { frames, gap, .. }| {
+		samples = frames * Mpeg.samples_per_frame(h)
+		trimmed = match gap {
+			Known({ delay, padding }) => Bytes.sat_sub(samples, delay + padding)
+			Missing => samples
+		}
+		Model.Duration.from(trimmed, h.sample_rate)
+	}
+
+	## What a stream's info frame counts when the audio runs past it, and
+	## the bytes of audio past the count: all of the audio's bytes from the
+	## first frame less those it counts.
+	past_info : Model.MpegStream -> Model.Opt({ claim : Model.InfoCount, past : U64 })
+	past_info = |s| match s.length {
+		PastInfo({ bytes, claim }) => Known({ claim, past: Bytes.sat_sub(bytes, claim.bytes) })
+		_ => Missing
 	}
 
 	## The bit rate in kbps: the average over the frames a walk counts, or
@@ -429,19 +444,18 @@ Mpeg :: [].{
 			_ => h.kbps
 		}
 		match s.length {
-			Counted({ info: Info, .. }) | PastInfo({ info: Info, .. }) | Sized(_) => h.kbps
-			Counted({ frames, bytes, .. }) => average(frames, bytes)
-			PastInfo({ frames, counted, .. }) => average(frames, counted)
+			Counted({ info: Info, .. }) | PastInfo({ claim: { info: Info, .. }, .. }) | Sized(_) => h.kbps
+			Counted({ frames, bytes, .. }) | PastInfo({ claim: { frames, bytes, .. }, .. }) => average(frames, bytes)
 			Walked({ frames, bytes, .. }) => average(frames, bytes)
 		}
 	}
 
 	## Whether the bit rate varies: an info frame says so by its kind (LAME
 	## names it Info in a constant bit rate stream), a stream without one by
-	## its first frames, or by all of them when walked.
+	## its first frames, or a walk by all of them.
 	vbr : Model.MpegStream -> Bool
 	vbr = |s| match s.length {
-		Counted({ info: kind, .. }) | PastInfo({ info: kind, .. }) => kind != Info
+		Counted({ info: kind, .. }) | PastInfo({ claim: { info: kind, .. }, .. }) => kind != Info
 		Sized({ vbr: varies, .. }) | Walked({ vbr: varies, .. }) => varies
 	}
 }
@@ -603,7 +617,7 @@ expect {
 	tag = "Info".to_utf8().concat(be32_bytes(3)).concat(be32_bytes(1000)).concat(be32_bytes(417_000))
 	b = info_frame(header_128, 32, tag).concat(frames_128(3))
 	s = Mpeg.stream(834_000, b, Start)
-	s.map_ok(|x| x.length) == Ok(PastInfo({ bytes: 834_000, info: Info, frames: 1000, counted: 417_000 }))
+	s.map_ok(|x| x.length) == Ok(PastInfo({ bytes: 834_000, claim: { info: Info, frames: 1000, bytes: 417_000, gap: Missing } }))
 		and s.map_ok(|x| Mpeg.duration(x).map_ok(Model.Duration.millis)) == Ok(Ok(52245))
 }
 
@@ -620,7 +634,7 @@ expect {
 	tag = "Xing".to_utf8().concat(be32_bytes(3)).concat(be32_bytes(0xFFFFFFFF)).concat(be32_bytes(1))
 	b = info_frame(header_128, 32, tag).concat(frames_128(3))
 	s = Mpeg.stream(0xFFFFFFFFFF, b, Start)
-	s.map_ok(|x| x.length) == Ok(PastInfo({ bytes: 0xFFFFFFFFFF, info: Xing, frames: 0xFFFFFFFF, counted: 1 }))
+	s.map_ok(|x| x.length) == Ok(PastInfo({ bytes: 0xFFFFFFFFFF, claim: { info: Xing, frames: 0xFFFFFFFF, bytes: 1, gap: Missing } }))
 		and s.map_ok(|x| Mpeg.duration(x).is_err()) == Ok(True)
 		and s.map_ok(Mpeg.kbps) == Ok(0)
 }
@@ -711,4 +725,32 @@ expect {
 	far = List.repeat(0, Mpeg.search_len).concat(frames_128(3))
 	near = List.repeat(0, 1000).concat(frames_128(3))
 	walked(far).is_err() and walked(near) == Ok(Walked({ frames: 3, bytes: 1251, vbr: False, skipped: 0, tail: Clean }))
+}
+
+## An Info frame counting 10 frames of 417 bytes, the info frame among
+## them, then 300 frames: audio well past the count.
+past_count : List(U8)
+past_count = {
+	tag = "Info".to_utf8().concat(be32_bytes(3)).concat(be32_bytes(10)).concat(be32_bytes(4170))
+	info_frame(header_128, 32, tag).concat(frames_128(300))
+}
+
+# Audio past its info frame is estimated at the info frame's average bit
+# rate, keeping what the info frame counts and the bytes past it.
+expect {
+	claim = { info: Info, frames: 10, bytes: 4170, gap: Missing }
+	start_s = Mpeg.stream(past_count.len(), past_count, Start)
+	start_s.map_ok(|x| x.length) == Ok(PastInfo({ bytes: past_count.len(), claim }))
+		and start_s.map_ok(|x| Mpeg.duration(x).map_ok(Model.Duration.millis)) == Ok(Ok(7863))
+		and start_s.map_ok(Mpeg.past_info) == Ok(Known({ claim, past: 121_347 }))
+}
+
+# The length an info frame counts: its frames, less the encoder delay and
+# padding a LAME tag gives.
+expect {
+	h = { version: Mpeg1, layer: Layer3, kbps: 128, sample_rate: 44100, padded: False, mode: JointStereo }
+	plain = { info: Info, frames: 10, bytes: 4170, gap: Missing }
+	trimmed = { ..plain, gap: Known({ delay: 576, padding: 1000 }) }
+	Mpeg.claimed(h, plain).map_ok(Model.Duration.millis) == Ok(261)
+		and Mpeg.claimed(h, trimmed).map_ok(Model.Duration.millis) == Ok(225)
 }

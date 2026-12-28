@@ -139,8 +139,9 @@ Audio :: [].{
 
 	## Where an MPEG stream's numbers come from: its info frame, its frames
 	## counted, or its size; with an info frame that counts less than the
-	## audio holds, what it counts; and with frames counted, the bytes in it
-	## that are not frames.
+	## audio holds, what it counts, the length that gives and the bytes of
+	## audio past them; and with frames counted, the bytes in it that are not
+	## frames.
 	stream_pairs : Model.MpegStream -> List((Str, Str))
 	stream_pairs = |s| {
 		h = s.header
@@ -153,9 +154,14 @@ Audio :: [].{
 			Walked(_) => "counted"
 			_ => "estimate"
 		}
-		info_frame = match s.length {
-			PastInfo({ frames: n, counted, .. }) => [("info_frame", JsonOut.obj([("frames", JsonOut.num(n)), ("bytes", JsonOut.num(counted))]))]
-			_ => []
+		info_frame = match Mpeg.past_info(s) {
+			Known({ claim, past }) => {
+				counts = [("frames", JsonOut.num(claim.frames)), ("bytes", JsonOut.num(claim.bytes))]
+					.concat(Audio.known_num("duration_ms", Audio.millis(Mpeg.claimed(h, claim))))
+					.concat([("bytes_past", JsonOut.num(past))])
+				[("info_frame", JsonOut.obj(counts))]
+			}
+			Missing => []
 		}
 		besides = match s.length {
 			Walked({ skipped, tail, .. }) => Audio.not_frames(skipped, tail)
@@ -345,6 +351,15 @@ expect {
 	json.contains("\"duration_ms\":3918,\"streams\":[")
 		and json.contains("\"frames\":100,\"duration_ms\":2612,\"how\":\"counted\"}")
 		and json.contains("\"frames\":50,\"duration_ms\":1306,\"how\":\"counted\"}]}")
+}
+
+# Audio past what its info frame counts: estimated from its size, with what
+# the info frame counts, the length that gives, and the bytes past it.
+expect {
+	info = [0xFF, 0xFB, 0x90, 0x40].concat(List.repeat(0, 32)).concat("Info".to_utf8()).concat(be32_bytes(3)).concat(be32_bytes(10)).concat(be32_bytes(4170))
+	audio = info.concat(List.repeat(0, 417 - info.len())).concat(frames_128(300))
+	counts = "\"info_frame\":{\"frames\":10,\"bytes\":4170,\"duration_ms\":261,\"bytes_past\":121347}}"
+	Audio.parse(part(audio.len(), audio.take_first(4096))).ends_with("\"bitrate\":128,\"vbr\":false,\"duration_ms\":7863,\"how\":\"estimate\",${counts}")
 }
 
 # Bytes holding no frame give no audio.
