@@ -24,32 +24,65 @@ Ape :: [].{
 	block : { size : U64, version_at : U64, size_at : U64, count_at : U64, flags_at : U64 }
 	block = { size: 32, version_at: 8, size_at: 12, count_at: 16, flags_at: 20 }
 
+	## Bit numbers in the tag and item flags: the block is a header, and the
+	## tag or item is read-only.
+	is_header_bit : U8
+	is_header_bit = 29
+
+	read_only_bit : U8
+	read_only_bit = 0
+
+	## What an item holds, from bits 1 and 2 of its flags.
+	ItemKind : [TextItem, BinaryItem, Locator, ReservedItem]
+
+	item_kind : U64 -> ItemKind
+	item_kind = |item_flags| match (item_flags // 2) % 4 {
+		0 => TextItem
+		1 => BinaryItem
+		2 => Locator
+		_ => ReservedItem
+	}
+
+	## The version a header's number names.
+	version_of : U64 -> [V1, V2, Other(U64)]
+	version_of = |number| match number {
+		1000 => V1
+		2000 => V2
+		_ => Other(number)
+	}
+
+	## The length of an item's size and flags, before its key.
+	item_header : U64
+	item_header = 8
+
+	## The longest key, in bytes.
+	max_key : U64
+	max_key = 255
+
 	read = |bytes| {
 		n = bytes.len()
-		has_header = Ape.magic_at(bytes, 0) and Ape.flag(Bytes.le32(bytes, 20), 29)
-		has_footer = n >= (if (has_header) 64 else 32) and Ape.magic_at(bytes, n - 32) and !Ape.flag(Bytes.le32(bytes, n - 12), 29)
-		at = if (has_footer) n - 32 else 0
-		number = Bytes.le32(bytes, at + 8)
-		declared = Bytes.le32(bytes, at + 12)
-		count = Bytes.le32(bytes, at + 16)
-		tag_flags = Bytes.le32(bytes, at + 20)
-		start = if (has_header) 32 else 0
-		end = if (has_footer) n - 32 else n
-		walked = Ape.read_items(bytes.sublist({ start, len: Bytes.sat_sub(end, start) }), start, count, number)
-		flags = Model.texts_if([(has_header, "header"), (has_footer, "footer"), (Ape.flag(tag_flags, 0), "read-only")])
-		version_warning = match (n < 32 or !Ape.magic_at(bytes, at), number) {
+		size = Ape.block.size
+		flags_at = Ape.block.flags_at
+		has_header = Ape.magic_at(bytes, 0) and Ape.flag(Bytes.le32(bytes, flags_at), Ape.is_header_bit)
+		has_footer = n >= (if (has_header) 2 * size else size) and Ape.magic_at(bytes, n - size) and !Ape.flag(Bytes.le32(bytes, n - size + flags_at), Ape.is_header_bit)
+		at = if (has_footer) n - size else 0
+		number = Bytes.le32(bytes, at + Ape.block.version_at)
+		version = Ape.version_of(number)
+		declared = Bytes.le32(bytes, at + Ape.block.size_at)
+		count = Bytes.le32(bytes, at + Ape.block.count_at)
+		tag_flags = Bytes.le32(bytes, at + flags_at)
+		start = if (has_header) size else 0
+		end = if (has_footer) n - size else n
+		walked = Ape.read_items(bytes.sublist({ start, len: Bytes.sat_sub(end, start) }), start, count, version)
+		flags = Model.texts_if([(has_header, "header"), (has_footer, "footer"), (Ape.flag(tag_flags, Ape.read_only_bit), "read-only")])
+		version_warning = match (n < size or !Ape.magic_at(bytes, at), version) {
 			(True, _) => ["region is shorter than an APE header"]
-			(_, 1000) | (_, 2000) => []
+			(_, V1) | (_, V2) => []
 			_ => ["unknown APE version ${number.to_str()}, read as version 2"]
 		}
-		expected = Bytes.sat_sub(end, start) + (if (has_footer) 32 else 0)
-		size_warning = Model.texts_if([(n >= 32 and declared != expected, "tag says ${declared.to_str()} bytes, region holds ${expected.to_str()}")])
+		expected = Bytes.sat_sub(end, start) + (if (has_footer) size else 0)
+		size_warning = Model.texts_if([(n >= size and declared != expected, "tag says ${declared.to_str()} bytes, region holds ${expected.to_str()}")])
 		frames = walked.read.map(|r| r.frame)
-		version = match number {
-			1000 => V1
-			2000 => V2
-			_ => Other(number)
-		}
 		{
 			kind: Ape(version),
 			size: n,
@@ -68,11 +101,11 @@ Ape :: [].{
 
 	## The items in `d`, which starts at `base` in the region, each as a frame
 	## and, unless it is a locator, as key and values for the clean record.
-	read_items = |d, base, count, number| {
+	read_items = |d, base, count, version| {
 		var $pos = 0
 		var $read = []
-		while $read.len() < count and $pos + 8 < d.len() {
-			match Ape.item_at(d, base, $pos, number) {
+		while $read.len() < count and $pos + Ape.item_header < d.len() {
+			match Ape.item_at(d, base, $pos, version) {
 				Read(item, next) => {
 					$read = $read.append(item)
 					$pos = next
@@ -86,12 +119,12 @@ Ape :: [].{
 
 	## The item at `pos` and where the next one starts, or Unended when its
 	## key has no end.
-	item_at = |d, base, pos, number| {
+	item_at = |d, base, pos, version| {
 		size = Bytes.le32(d, pos)
 		item_flags = Bytes.le32(d, pos + 4)
-		key_start = pos + 8
-		# Keys are at most 255 bytes and end in a NUL.
-		window = d.sublist({ start: key_start, len: 256 })
+		key_start = pos + Ape.item_header
+		# A key ends in a NUL, so the window holds one past the longest.
+		window = d.sublist({ start: key_start, len: Ape.max_key + 1 })
 		key_len = window.keep_until(|x| x == 0).len()
 		if key_len == window.len() return Unended
 		key_bytes = window.take_first(key_len)
@@ -100,27 +133,28 @@ Ape :: [].{
 		room = Bytes.sat_sub(d.len(), data_start)
 		data = d.sublist({ start: data_start, len: U64.min(size, room) })
 		# APEv1 has no item types: every item is text.
-		kind = if (number == 1000) 0 else (item_flags // 2) % 4
-		too_big = (kind == 0 or kind == 2) and data.len() > Model.max_text
+		kind = if (version == V1) TextItem else Ape.item_kind(item_flags)
+		text_kind = kind == TextItem or kind == Locator
+		too_big = text_kind and data.len() > Model.max_text
 		utf8 = too_big or Str.from_utf8(data).is_ok()
-		flags = Model.texts_if([(number != 1000 and Ape.flag(item_flags, 0), "read-only")])
+		flags = Model.texts_if([(version != V1 and Ape.flag(item_flags, Ape.read_only_bit), "read-only")])
 		notes = Model.texts_if([
 			(key_len == 0 or !key_bytes.all(Bytes.is_printable), "item key is not printable ASCII"),
 			(size > room, "item says ${size.to_str()} bytes, ${room.to_str()} left in tag"),
-			((kind == 0 or kind == 2) and !utf8 and number != 1000, "not valid UTF-8, read as Latin-1"),
-			(kind == 3, "reserved item type, shown as binary"),
+			(text_kind and !utf8 and version != V1, "not valid UTF-8, read as Latin-1"),
+			(kind == ReservedItem, "reserved item type, shown as binary"),
 		])
 		frame = |more_flags, body| { id: Bytes.latin1(key_bytes), offset: base + data_start, size, flags: flags.concat(more_flags), warnings: notes, encoding: Missing, body }
 		next = data_start + size
 		# APE text is UTF-8.
 		match (kind, too_big) {
-			(0, True) => Read({ frame: { ..frame([], TooBig({ size: data.len(), unsync: NotUnsynchronized })), encoding: Known(Utf8) }, keyed: [{ key, text: TooBig(data.len()) }] }, next)
-			(0, False) => {
+			(TextItem, True) => Read({ frame: { ..frame([], TooBig({ size: data.len(), unsync: NotUnsynchronized })), encoding: Known(Utf8) }, keyed: [{ key, text: TooBig(data.len()) }] }, next)
+			(TextItem, False) => {
 				values = Ape.split_values(data)
 				Read({ frame: { ..frame([], Text(values.map(Model.plain))), encoding: Known(Utf8) }, keyed: [{ key, text: Values(values) }] }, next)
 			}
-			(2, True) => Read({ frame: frame(["external"], TooBig({ size: data.len(), unsync: NotUnsynchronized })), keyed: [] }, next)
-			(2, False) => Read({ frame: frame(["external"], Url(Ape.text(data))), keyed: [] }, next)
+			(Locator, True) => Read({ frame: frame(["external"], TooBig({ size: data.len(), unsync: NotUnsynchronized })), keyed: [] }, next)
+			(Locator, False) => Read({ frame: frame(["external"], Url(Ape.text(data))), keyed: [] }, next)
 			_ if key.starts_with("cover art") => Read({ frame: frame(["binary"], Ape.cover(key, data)), keyed: [{ key, text: Values([]) }] }, next)
 			_ => Read({ frame: frame(["binary"], Unknown({ preview: Bytes.hex(data) })), keyed: [{ key, text: Values([]) }] }, next)
 		}
@@ -206,9 +240,9 @@ Ape :: [].{
 			_ => ""
 		}
 		kind = match key {
-			_ if key.contains("front") => 3
-			_ if key.contains("back") => 4
-			_ => 0
+			_ if key.contains("front") => Model.front_cover
+			_ if key.contains("back") => Model.back_cover
+			_ => Model.other_picture
 		}
 		Picture({ mime, kind, desc: Bytes.latin1(data.take_first(name_end)), size: image.len(), data: image, after: Missing })
 	}

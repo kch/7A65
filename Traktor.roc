@@ -83,7 +83,7 @@ Traktor :: [].{
 		TooDeep => "chunks nested more than ${Traktor.max_depth.to_str()} deep"
 		TooManyChildren({ id, count, size }) => "chunk \"${id}\" says ${count.to_str()} children in ${size.to_str()} bytes"
 		NotTrmd(id) => "it starts with chunk \"${id}\", not TRMD"
-		WrongSize({ id, size }) => "${id} has ${size.to_str()} bytes, not 4"
+		WrongSize({ id, size }) => "${id} has ${size.to_str()} bytes, not ${Traktor.word_len.to_str()}"
 		TextCutShort(n) => "a text of ${n.to_str()} characters is cut short"
 		CuesCutShort => "CUEP is cut short"
 		TooManyCues({ count, size }) => "CUEP says ${count.to_str()} cues in ${size.to_str()} bytes"
@@ -91,7 +91,7 @@ Traktor :: [].{
 		BytesAfterCues(n) => "CUEP has ${n.to_str()} bytes after its cues"
 		NotATempo(raw) => "the tempo ${raw} is not a tempo"
 		NotAQuality(raw) => "the tempo quality ${raw} is not from 0 to 1"
-		NotAKey(n) => "the key ${n.to_str()} is not from 0 to 23"
+		NotAKey(n) => "the key ${n.to_str()} is not from 0 to ${Traktor.last_key.to_str()}"
 		NotADate({ year, month, day }) => "the analysis date ${year.to_str()}-${month.to_str()}-${day.to_str()} is not a date"
 		NotAPosition(raw) => "a cue at ${raw} ms is not at a time"
 		NotAHotcue(n) => "a cue's hot cue slot ${n.to_str()} is below -1"
@@ -106,6 +106,10 @@ Traktor :: [].{
 	## The deepest a chunk with children may sit; the root is at 0.
 	max_depth : U64
 	max_depth = 8
+
+	## The length of a number in a leaf, and of a count.
+	word_len : U64
+	word_len = 4
 
 	## The chunk at `start`, which must end by `limit`: its ID, where it ends,
 	## and every chunk below it with its path from it. Recursion is bounded by
@@ -152,7 +156,7 @@ Traktor :: [].{
 	## The 32-bit little-endian number a 4-byte leaf holds.
 	word : Found -> Try(U32, Damage)
 	word = |c| {
-		if c.payload.len() != 4 return Err(WrongSize({ id: Traktor.leaf_id(c.path), size: c.payload.len() }))
+		if c.payload.len() != Traktor.word_len return Err(WrongSize({ id: Traktor.leaf_id(c.path), size: c.payload.len() }))
 		Ok(Bytes.le32(c.payload, 0).to_u32_wrap())
 	}
 
@@ -189,11 +193,15 @@ Traktor :: [].{
 		Model.Percentage.from(percent).map_err(|_| NotAQuality(x.to_str()))
 	}
 
+	## The highest number MKEY holds.
+	last_key : I32
+	last_key = 23
+
 	## MKEY: 0 to 11 for C to B major, 12 to 23 for C to B minor.
 	key_of : Found -> Try(Model.MusicalKey, Damage)
 	key_of = |c| {
 		n = Traktor.int(c)?
-		if n < 0 or n > 23 return Err(NotAKey(n))
+		if n < 0 or n > Traktor.last_key return Err(NotAKey(n))
 		Model.MusicalKey.from_pitch((n % 12).to_u8_wrap(), n >= 12).map_err(|_| NotAKey(n))
 	}
 
@@ -226,13 +234,24 @@ Traktor :: [].{
 	cue_tail : U64
 	cue_tail = Traktor.min_cue - 8
 
+	## Where each field read sits in a cue's fields after its name.
+	cue_fields : { kind : U64, start : U64, length : U64, hotcue : U64 }
+	cue_fields = { kind: 4, start: 8, length: 16, hotcue: 28 }
+
+	## The TYPE of a grid marker and of a loop.
+	grid_type : I32
+	grid_type = 4
+
+	loop_type : I32
+	loop_type = 5
+
 	## CUEP: a 32-bit count and then each cue. The cues must fill the payload.
 	cues_of : List(U8) -> Try(List(Stored), Damage)
 	cues_of = |b| {
-		if b.len() < 4 return Err(CuesCutShort)
+		if b.len() < Traktor.word_len return Err(CuesCutShort)
 		count = Bytes.le32(b, 0)
-		if count > (b.len() - 4) // Traktor.min_cue return Err(TooManyCues({ count, size: b.len() - 4 }))
-		var $pos = 4
+		if count > (b.len() - Traktor.word_len) // Traktor.min_cue return Err(TooManyCues({ count, size: b.len() - Traktor.word_len }))
+		var $pos = Traktor.word_len
 		var $left = count
 		var $out = []
 		while $left > 0 {
@@ -257,13 +276,13 @@ Traktor :: [].{
 			x = F64.from_bits(Bytes.le64(b, at + offset))
 			Model.Millis.from(x).map_err(|_| NotAPosition(x.to_str()))
 		}
-		hot = i32_at(28)
+		hot = i32_at(Traktor.cue_fields.hotcue)
 		hotcue = match hot {
 			_ if hot >= 0 => Known(hot.to_u64_wrap())
 			_ if hot == -1 => Missing
 			_ => return Err(NotAHotcue(hot))
 		}
-		Ok({ name, kind: i32_at(4), start: millis_at(8)?, length: millis_at(16)?, hotcue })
+		Ok({ name, kind: i32_at(Traktor.cue_fields.kind), start: millis_at(Traktor.cue_fields.start)?, length: millis_at(Traktor.cue_fields.length)?, hotcue })
 	}
 
 	## Text at `at`: a 32-bit count of UTF-16 code units, then the units,
@@ -287,7 +306,7 @@ Traktor :: [].{
 			1 => FadeIn
 			2 => FadeOut
 			3 => Load
-			4 | 5 => return Err(NotACuePoint)
+			n if n == Traktor.grid_type or n == Traktor.loop_type => return Err(NotACuePoint)
 			n => Other(n)
 		}
 		Ok({ name: c.name, kind, start: c.start, hotcue: c.hotcue })
@@ -295,11 +314,11 @@ Traktor :: [].{
 
 	## A loop, TYPE 5.
 	loop : Stored -> Try(Model.TraktorLoop, [NotALoop])
-	loop = |c| if (c.kind == 5) Ok({ name: c.name, start: c.start, length: c.length, hotcue: c.hotcue }) else Err(NotALoop)
+	loop = |c| if (c.kind == Traktor.loop_type) Ok({ name: c.name, start: c.start, length: c.length, hotcue: c.hotcue }) else Err(NotALoop)
 
 	## A grid marker, TYPE 4.
 	marker : Stored -> Try(Model.TraktorMarker, [NotAMarker])
-	marker = |c| if (c.kind == 4) Ok({ name: c.name, start: c.start, hotcue: c.hotcue }) else Err(NotAMarker)
+	marker = |c| if (c.kind == Traktor.grid_type) Ok({ name: c.name, start: c.start, hotcue: c.hotcue }) else Err(NotAMarker)
 }
 
 # Test fixtures. IDs are written as stored, bytes reversed: "DMRT" is TRMD.

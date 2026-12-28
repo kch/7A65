@@ -22,7 +22,7 @@ Tags :: [].{
 	cover : List(U8) -> List(U8)
 	cover = |bytes| {
 		images = Tags.read(bytes).frames.keep_oks(Model.picture_of).keep_if(|p| !p.data.is_empty())
-		front = images.find_first(|p| p.kind == 3)
+		front = images.find_first(|p| p.kind == Model.front_cover)
 		match front {
 			Ok(p) => p.data
 			Err(_) => images.first().map_ok(|p| p.data) ?? []

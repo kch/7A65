@@ -65,6 +65,28 @@ const (
 // lyrics and 9 of "LYRICSEND".
 const maxLyrics1 = 11 + 5100 + 9
 
+// A Lyrics3v2 tag ends with its size in digits and "LYRICS200".
+const (
+	lyrics3SizeLen = 6
+	lyrics3Footer  = lyrics3SizeLen + len("LYRICS200")
+)
+
+// A FLAC metadata block header (RFC 9639 section 8.1): the last-block bit and
+// the type in one byte, then a 24-bit length.
+const (
+	flacHeader      = 4
+	flacLastBlock   = 0x80
+	flacTypeMask    = 0x7F
+	flacInvalidType = 127
+)
+
+// The lengths of an MP4 box header, without and with a 64-bit size (ISO
+// 14496-12 section 4.2).
+const (
+	boxHeader      = 8
+	largeBoxHeader = 16
+)
+
 // maxBlocks and maxMetadata bound the walk over FLAC metadata blocks, so a
 // damaged file cannot loop for long or pull its audio into memory.
 const (
@@ -141,9 +163,9 @@ func findRegionsWith(f io.ReaderAt, size int64, skipPictures bool) (regions []re
 		if err != nil {
 			return nil, nil, err
 		}
-		if string(h[:8]) == "APETAGEX" && binary.LittleEndian.Uint32(h[20:24])&apeIsHeader != 0 {
+		if string(h[:8]) == "APETAGEX" && binary.LittleEndian.Uint32(h[apeFlagsAt:])&apeIsHeader != 0 {
 			// The size covers the items and the footer, not this header.
-			n := apeBlock + int64(binary.LittleEndian.Uint32(h[12:16]))
+			n := apeBlock + int64(binary.LittleEndian.Uint32(h[apeSizeAt:]))
 			if off+n > size {
 				notes = append(notes, fmt.Sprintf("APE tag at %d runs past the end of the file", off))
 				n = size - off
@@ -232,23 +254,23 @@ func findRegionsWith(f io.ReaderAt, size int64, skipPictures bool) (regions []re
 		return take(end - enhancedSize)
 	}
 	lyrics3v2 := func() (bool, error) {
-		b, err := last(15)
-		if b == nil || string(b[6:]) != "LYRICS200" {
+		b, err := last(int64(lyrics3Footer))
+		if b == nil || string(b[lyrics3SizeLen:]) != "LYRICS200" {
 			return false, err
 		}
 		// The size counts from "LYRICSBEGIN" to the size itself.
-		n, perr := strconv.ParseUint(string(b[:6]), 10, 32)
+		n, perr := strconv.ParseUint(string(b[:lyrics3SizeLen]), 10, 32)
 		if perr != nil {
 			return false, nil
 		}
-		start := end - 15 - int64(n)
+		start := end - int64(lyrics3Footer) - int64(n)
 		if ok, err := starts(start, "LYRICSBEGIN"); !ok {
 			return false, err
 		}
 		return take(start)
 	}
 	lyrics3v1 := func() (bool, error) {
-		if b, err := last(9); b == nil || string(b) != "LYRICSEND" {
+		if b, err := last(int64(len("LYRICSEND"))); b == nil || string(b) != "LYRICSEND" {
 			return false, err
 		}
 		n := min(end-startEnd, maxLyrics1)
@@ -267,11 +289,11 @@ func findRegionsWith(f io.ReaderAt, size int64, skipPictures bool) (regions []re
 		if b == nil || string(b[:8]) != "APETAGEX" {
 			return false, err
 		}
-		flags := binary.LittleEndian.Uint32(b[20:24])
+		flags := binary.LittleEndian.Uint32(b[apeFlagsAt:])
 		if flags&apeIsHeader != 0 {
 			return false, nil
 		}
-		n := int64(binary.LittleEndian.Uint32(b[12:16]))
+		n := int64(binary.LittleEndian.Uint32(b[apeSizeAt:]))
 		start := end - n
 		if n < apeBlock || start < startEnd {
 			notes = append(notes, fmt.Sprintf("APE footer at %d gives an impossible size, not read", end-apeBlock))
@@ -349,8 +371,8 @@ func findRegionsWith(f io.ReaderAt, size int64, skipPictures bool) (regions []re
 			notes = slices.Delete(notes, gapNote, gapNote+1)
 		}
 	}
-	if startEnd+8 <= size {
-		h, err := at(startEnd, 8)
+	if startEnd+boxHeader <= size {
+		h, err := at(startEnd, boxHeader)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -375,9 +397,12 @@ func findRegionsWith(f io.ReaderAt, size int64, skipPictures bool) (regions []re
 	return regions, notes, nil
 }
 
-// An APE header or footer, and the flags that tell them apart.
+// An APE header or footer, where its size and flags sit, and the flags that
+// tell the two apart.
 const (
 	apeBlock     = 32
+	apeSizeAt    = 12
+	apeFlagsAt   = 20
 	apeHasHeader = 1 << 31
 	apeIsHeader  = 1 << 29
 )
@@ -479,15 +504,15 @@ func readFileWith(path string, cover, deep bool) FileResult {
 func flacLength(at func(off, n int64) ([]byte, error), off, size int64) (n int64, note string, err error) {
 	pos := off + 4
 	for range maxBlocks {
-		if pos+4 > size {
+		if pos+flacHeader > size {
 			break
 		}
-		h, err := at(pos, 4)
+		h, err := at(pos, flacHeader)
 		if err != nil {
 			return 0, "", err
 		}
-		pos += 4
-		if h[0]&0x7F == 127 {
+		pos += flacHeader
+		if h[0]&flacTypeMask == flacInvalidType {
 			return pos - off, "", nil
 		}
 		length := int64(h[1])<<16 | int64(h[2])<<8 | int64(h[3])
@@ -498,7 +523,7 @@ func flacLength(at func(off, n int64) ([]byte, error), off, size int64) (n int64
 		if pos-off > maxMetadata {
 			return maxMetadata, fmt.Sprintf("FLAC metadata at %d is over %d MB, cut there", off, maxMetadata>>20), nil
 		}
-		if h[0]&0x80 != 0 {
+		if h[0]&flacLastBlock != 0 {
 			return pos - off, "", nil
 		}
 	}
@@ -521,28 +546,28 @@ const maxBoxes = 100000
 func findMoov(at func(int64, int64) ([]byte, error), start, size, tailAt int64) (moov *region, tailOK bool, notes []string, err error) {
 	off := start
 	moovs := 0
-	for boxes := 0; off+8 <= size; boxes++ {
+	for boxes := 0; off+boxHeader <= size; boxes++ {
 		if boxes == maxBoxes {
 			notes = append(notes, fmt.Sprintf("over %d top-level MP4 boxes; the rest not read", maxBoxes))
 			break
 		}
-		h, err := at(off, 8)
+		h, err := at(off, boxHeader)
 		if err != nil {
 			return nil, false, nil, err
 		}
 		kind := string(h[4:8])
-		n, header := int64(binary.BigEndian.Uint32(h[:4])), int64(8)
+		n, header := int64(binary.BigEndian.Uint32(h[:4])), int64(boxHeader)
 		switch n {
 		case 1:
-			if off+16 > size {
+			if off+largeBoxHeader > size {
 				n = -1
 				break
 			}
-			x, err := at(off+8, 8)
+			x, err := at(off+boxHeader, largeBoxHeader-boxHeader)
 			if err != nil {
 				return nil, false, nil, err
 			}
-			n, header = -1, 16
+			n, header = -1, largeBoxHeader
 			if big := binary.BigEndian.Uint64(x); big <= uint64(size-off) {
 				n = int64(big)
 			}

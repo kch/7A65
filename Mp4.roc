@@ -35,6 +35,18 @@ Mp4 :: [].{
 
 	# Boxes
 
+	## The length of a box header, a 4-byte size and a 4-byte type, and of one
+	## with a 64-bit size after them (ISO 14496-12 section 4.2).
+	box_header : U64
+	box_header = 8
+
+	large_box_header : U64
+	large_box_header = 16
+
+	## The version and flags that start a full box's body.
+	full_box_len : U64
+	full_box_len = 4
+
 	## The boxes laid end to end in `b` from `from` to `to`. A box whose size
 	## is too small for its header or runs past `to` ends the walk with a
 	## warning. Fewer than 8 bytes left over at the end are padding.
@@ -42,13 +54,15 @@ Mp4 :: [].{
 	boxes = |b, from, to, place| {
 		var $pos = from
 		var $out = []
-		while $pos + 8 <= to {
+		while $pos + Mp4.box_header <= to {
 			size32 = Bytes.be32(b, $pos)
 			left = to - $pos
+			# A size of 1 says a 64-bit size follows the type; 0, that the box
+			# runs to the end.
 			(size, header) = match size32 {
-				1 => (Bytes.be64(b, $pos + 8), 16)
-				0 => (left, 8)
-				_ => (size32, 8)
+				1 => (Bytes.be64(b, $pos + Mp4.box_header), Mp4.large_box_header)
+				0 => (left, Mp4.box_header)
+				_ => (size32, Mp4.box_header)
 			}
 			kind = Bytes.latin1(b.sublist({ start: $pos + 4, len: 4 }))
 			if size < header or size > left return { boxes: $out, warnings: ["${place}: box \"${kind}\" at byte ${$pos.to_str()} says ${size.to_str()} bytes, ${left.to_str()} left; rest skipped"] }
@@ -65,7 +79,7 @@ Mp4 :: [].{
 	## Finds every udta/meta/ilst in the moov box and reads its items.
 	items_of : List(U8) -> { items : List(Item), flags : List(Str), warnings : List(Str) }
 	items_of = |moov| {
-		header = if (Bytes.be32(moov, 0) == 1) 16 else 8
+		header = if (Bytes.be32(moov, 0) == 1) Mp4.large_box_header else Mp4.box_header
 		top = Mp4.boxes(moov, header, moov.len(), "moov")
 		udtas = Mp4.only(top.boxes, "udta")
 		udta_reads = udtas.map(|udta| Mp4.udta_items(moov, udta))
@@ -107,8 +121,8 @@ Mp4 :: [].{
 	meta_items = |moov, meta| {
 		# iTunes writes meta as a full box (4 bytes of version and flags);
 		# QuickTime-style meta starts with its children, hdlr first.
-		quicktime = Mp4.kind_at(moov, meta.body + 4) == "hdlr"
-		children = Mp4.boxes(moov, if (quicktime) meta.body else meta.body + 4, meta.end, "meta")
+		quicktime = Mp4.kind_at(moov, meta.body + Mp4.full_box_len) == "hdlr"
+		children = Mp4.boxes(moov, if (quicktime) meta.body else meta.body + Mp4.full_box_len, meta.end, "meta")
 		ilsts = Mp4.only(children.boxes, "ilst")
 		entries = ilsts.map(|ilst| Mp4.boxes(moov, ilst.body, ilst.end, "ilst"))
 		{
@@ -158,39 +172,65 @@ Mp4 :: [].{
 		}
 	}
 
+	## The length of a data box's header: a zero byte and the 3-byte type code,
+	## then a 4-byte locale.
+	data_header : U64
+	data_header = 8
+
+	## What a data box's type code says it holds (the well-known types of
+	## Apple's QuickTime File Format metadata).
+	DataType : [Implicit, Utf8Data, Utf16Data, JpegData, PngData, SignedData, UnsignedData, BmpData, OtherData(U64)]
+
+	data_type : U64 -> DataType
+	data_type = |code| match code {
+		0 => Implicit
+		1 => Utf8Data
+		2 => Utf16Data
+		13 => JpegData
+		14 => PngData
+		21 => SignedData
+		22 => UnsignedData
+		27 => BmpData
+		_ => OtherData(code)
+	}
+
 	## One data box decoded: its type code, unless it is too short for its
 	## header, its values and its warnings.
 	data_of : List(U8), Str, Atom -> { code : Try(U64, [TooShort]), values : List(Value), warnings : List(Str) }
 	data_of = |b, id, child| {
-		if child.end < child.body + 8 return { code: Err(TooShort), values: [], warnings: ["data box of ${(child.end - child.start).to_str()} bytes is too short for its header"] }
+		if child.end < child.body + Mp4.data_header return { code: Err(TooShort), values: [], warnings: ["data box of ${(child.end - child.start).to_str()} bytes is too short for its header"] }
 		code = Bytes.be24(b, child.body + 1)
-		decoded = Mp4.value_of(id, code, b.sublist({ start: child.body + 8, len: child.end - child.body - 8 }))
+		decoded = Mp4.value_of(id, code, b.sublist({ start: child.body + Mp4.data_header, len: child.end - child.body - Mp4.data_header }))
 		{ code: Ok(code), values: decoded.values, warnings: decoded.warnings }
 	}
 
 	## The text of a mean or name box, after its 4 bytes of version and flags.
 	full_box_text : List(U8), Atom -> Str
 	full_box_text = |b, x| {
-		start = x.body + 4
+		start = x.body + Mp4.full_box_len
 		len = if (x.end > start) x.end - start else 0
 		Str.from_utf8_lossy(b.sublist({ start, len }))
 	}
 
-	## A data box's value by its type code: 1 UTF-8, 2 UTF-16BE, 13 JPEG,
-	## 14 PNG, 27 BMP, 21 signed and 22 unsigned big-endian integers, and 0 for
-	## values whose meaning the item implies (trkn and disk pairs, numbers).
+	## The widest integer read, in bytes.
+	max_int_len : U64
+	max_int_len = 8
+
+	## A data box's value by its type code. Implicit is for values whose
+	## meaning the item implies (trkn and disk pairs, numbers).
 	value_of : Str, U64, List(U8) -> { values : List(Value), warnings : List(Str) }
 	value_of = |id, code, d| {
-		numeric = code == 21 or code == 22 or (code == 0 and Mp4.numeric_items.contains(id))
-		match code {
-			1 | 2 if d.len() > Model.max_text => { values: [TooBig(d.len())], warnings: [] }
-			1 => Mp4.utf8_values(d)
-			2 => { values: [Text(Str.from_utf16_be_lossy(d))], warnings: [] }
-			13 | 14 | 27 => Mp4.image_value(code, d)
+		kind = Mp4.data_type(code)
+		numeric = kind == SignedData or kind == UnsignedData or (kind == Implicit and Mp4.numeric_items.contains(id))
+		match kind {
+			Utf8Data | Utf16Data if d.len() > Model.max_text => { values: [TooBig(d.len())], warnings: [] }
+			Utf8Data => Mp4.utf8_values(d)
+			Utf16Data => { values: [Text(Str.from_utf16_be_lossy(d))], warnings: [] }
+			JpegData | PngData | BmpData => Mp4.image_value(code, d)
 			_ if id == "covr" => Mp4.image_value(code, d)
-			_ if numeric and (d.is_empty() or d.len() > 8) => { values: [Bytes(d)], warnings: ["integer of ${d.len().to_str()} bytes"] }
-			_ if numeric => { values: [Mp4.integer(d, code == 21)], warnings: [] }
-			0 if id == "trkn" or id == "disk" => Mp4.pair_value(id, d)
+			_ if numeric and (d.is_empty() or d.len() > Mp4.max_int_len) => { values: [Bytes(d)], warnings: ["integer of ${d.len().to_str()} bytes"] }
+			_ if numeric => { values: [Mp4.integer(d, kind == SignedData)], warnings: [] }
+			Implicit if id == "trkn" or id == "disk" => Mp4.pair_value(id, d)
 			_ => { values: [Bytes(d)], warnings: [] }
 		}
 	}
@@ -225,12 +265,15 @@ Mp4 :: [].{
 	}
 
 	image_mime : U64, List(U8) -> Str
-	image_mime = |code, d| match code {
-		_ if code == 13 or d.starts_with(Bytes.jpeg_start) => "image/jpeg"
-		_ if code == 14 or d.starts_with(Bytes.png_start) => "image/png"
-		_ if code == 27 or d.starts_with(Bytes.bmp_start) => "image/bmp"
-		_ if d.starts_with(Bytes.gif_start) => "image/gif"
-		_ => ""
+	image_mime = |code, d| {
+		kind = Mp4.data_type(code)
+		match d {
+			_ if kind == JpegData or d.starts_with(Bytes.jpeg_start) => "image/jpeg"
+			_ if kind == PngData or d.starts_with(Bytes.png_start) => "image/png"
+			_ if kind == BmpData or d.starts_with(Bytes.bmp_start) => "image/bmp"
+			_ if d.starts_with(Bytes.gif_start) => "image/gif"
+			_ => ""
+		}
 	}
 
 	## A big-endian integer of 1 to 8 bytes, signed or not.
@@ -240,17 +283,24 @@ Mp4 :: [].{
 		top = Bytes.byte(d, 0) >= Bytes.high_bit
 		match (signed and top, d.len()) {
 			(False, _) => Num({ neg: False, mag: v })
-			(_, 8) => Num({ neg: True, mag: (18446744073709551615 - v) + 1 })
+			(_, n) if n == Mp4.max_int_len => Num({ neg: True, mag: (U64.highest - v) + 1 })
 			_ => Num({ neg: True, mag: U64.shl_wrap(1, (d.len() * 8).to_u8_wrap()) - v })
 		}
 	}
+
+	## The usual lengths of trkn and disk data.
+	trkn_len : U64
+	trkn_len = 8
+
+	disk_len : U64
+	disk_len = 6
 
 	## trkn and disk: two reserved bytes, the number, the total, and for trkn
 	## two more reserved bytes. Shorter or longer data is read as far as it goes.
 	pair_value : Str, List(U8) -> { values : List(Value), warnings : List(Str) }
 	pair_value = |id, d| {
 		n = d.len()
-		odd = if (n == 8 or n == 6) [] else ["${id} data is ${n.to_str()} bytes, not ${if (id == "trkn") "8" else "6"}"]
+		odd = if (n == Mp4.trkn_len or n == Mp4.disk_len) [] else ["${id} data is ${n.to_str()} bytes, not ${(if (id == "trkn") Mp4.trkn_len else Mp4.disk_len).to_str()}"]
 		if n < 4 {
 			{ values: [Bytes(d)], warnings: odd }
 		} else {
@@ -270,7 +320,7 @@ Mp4 :: [].{
 		if item.id == "covr" and !item.values.is_empty() {
 			return item.values.map(
 				|v| match v {
-					Image(code, mime, data) => { ..frame(Picture({ mime, kind: 3, desc: "", size: data.len(), data, after: Missing })), flags: [Mp4.type_name(code)] }
+					Image(code, mime, data) => { ..frame(Picture({ mime, kind: Model.front_cover, desc: "", size: data.len(), data, after: Missing })), flags: [Mp4.type_name(code)] }
 					_ => frame(Unknown({ preview: Mp4.value_text(item.id, v) }))
 				},
 			)
@@ -289,26 +339,30 @@ Mp4 :: [].{
 	}
 
 	## The text encoding an item's data boxes declare by their type, when they
-	## all declare the same one: 1 is UTF-8, 2 is UTF-16 big-endian without a
-	## byte order mark. Numbers, pairs and images declare none.
+	## all declare the same one: UTF-8, or UTF-16 big-endian without a byte
+	## order mark. Numbers, pairs and images declare none.
 	text_encoding : List(U64) -> Model.Opt(Model.TextEncoding)
 	text_encoding = |types| match types {
-		[1, ..] if types.all(|code| code == 1) => Known(Utf8)
-		[2, ..] if types.all(|code| code == 2) => Known(Utf16Be)
+		[first, ..] if types.all(|code| code == first) =>
+			match Mp4.data_type(first) {
+				Utf8Data => Known(Utf8)
+				Utf16Data => Known(Utf16Be)
+				_ => Missing
+			}
 		_ => Missing
 	}
 
 	type_name : U64 -> Str
-	type_name = |code| match code {
-		0 => "implicit"
-		1 => "utf-8"
-		2 => "utf-16"
-		13 => "jpeg"
-		14 => "png"
-		21 => "integer"
-		22 => "unsigned"
-		27 => "bmp"
-		_ => "type ${code.to_str()}"
+	type_name = |code| match Mp4.data_type(code) {
+		Implicit => "implicit"
+		Utf8Data => "utf-8"
+		Utf16Data => "utf-16"
+		JpegData => "jpeg"
+		PngData => "png"
+		SignedData => "integer"
+		UnsignedData => "unsigned"
+		BmpData => "bmp"
+		OtherData(n) => "type ${n.to_str()}"
 	}
 
 	## One value as text: gnre and rtng numbers get their names, pairs read

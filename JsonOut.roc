@@ -7,18 +7,18 @@ JsonOut :: [].{
 	## A quoted, escaped JSON string.
 	str : Str -> Str
 	str = |s| {
-		body = s.to_utf8().fold(List.with_capacity(s.count_utf8_bytes() + 2).append(0x22), JsonOut.append_escaped)
-		Str.from_utf8_lossy(body.append(0x22))
+		body = s.to_utf8().fold(List.with_capacity(s.count_utf8_bytes() + 2).append('"'), JsonOut.append_escaped)
+		Str.from_utf8_lossy(body.append('"'))
 	}
 
 	## `out` with one byte of a JSON string appended, escaped when it must be.
 	append_escaped : List(U8), U8 -> List(U8)
 	append_escaped = |out, b| match b {
-		0x22 => out.append(0x5C).append(0x22)
-		0x5C => out.append(0x5C).append(0x5C)
-		0x0A => out.append(0x5C).append(0x6E)
-		0x0D => out.append(0x5C).append(0x72)
-		0x09 => out.append(0x5C).append(0x74)
+		'"' => out.append('\\').append('"')
+		'\\' => out.append('\\').append('\\')
+		'\n' => out.append('\\').append('n')
+		'\r' => out.append('\\').append('r')
+		'\t' => out.append('\\').append('t')
 		_ if Bytes.is_control(b) => out.concat("\\u00".to_utf8()).concat(Bytes.hex_byte(b).to_utf8())
 		_ => out.append(b)
 	}

@@ -31,6 +31,31 @@ Model :: [].{
 	max_text : U64
 	max_text = 1048576
 
+	## Picture types, numbered as in an ID3v2 APIC frame (ID3v2.3 section 4.15),
+	## which every format's pictures are given.
+	other_picture : U32
+	other_picture = 0
+
+	front_cover : U32
+	front_cover = 3
+
+	back_cover : U32
+	back_cover = 4
+
+	## The years a date may name.
+	first_year : U64
+	first_year = 1860
+
+	last_year : U64
+	last_year = 2100
+
+	## The slowest and fastest tempo read from text, in hundredths of a BPM.
+	min_tempo : U64
+	min_tempo = 2000
+
+	max_tempo : U64
+	max_tempo = 99900
+
 	## How a frame's bytes are stored unsynchronized, which a consumer reading
 	## them from the file has to undo: not at all, by the whole tag, or by the
 	## frame itself.
@@ -255,7 +280,7 @@ Model :: [].{
 			lens = parts.map(List.len)
 			v = parts.map(Date.digits_value)
 			y = v.get(0) ?? 0
-			if lens.get(0) != Ok(4) or y < 1860 or y > 2100 return Err(InvalidDate)
+			if lens.get(0) != Ok(4) or y < Model.first_year or y > Model.last_year return Err(InvalidDate)
 			m = v.get(1) ?? 0
 			d = v.get(2) ?? 0
 			match (lens, time_part) {
@@ -270,7 +295,7 @@ Model :: [].{
 		## The day `d` of month `m` in year `y`, checked as `parse` checks it.
 		from_day : U64, U64, U64 -> Try(Date, [InvalidDate])
 		from_day = |y, m, d| {
-			if y < 1860 or y > 2100 or m < 1 or m > 12 or d < 1 or d > Date.days_in(y, m) return Err(InvalidDate)
+			if y < Model.first_year or y > Model.last_year or m < 1 or m > 12 or d < 1 or d > Date.days_in(y, m) return Err(InvalidDate)
 			Ok(Date.Day(y, m, d))
 		}
 
@@ -679,7 +704,7 @@ Model :: [].{
 			lower = s.with_ascii_lowercased()
 			bare = if (lower.ends_with("bpm")) Str.from_utf8_lossy(s.to_utf8().drop_last(3)).trim() else s
 			match Model.hundredths(bare) {
-				Ok(n) if n >= 2000 and n <= 99900 => if (bare == s) Known(n) else Fixed({ value: n, raw: s, how: UnitRemoved })
+				Ok(n) if n >= Model.min_tempo and n <= Model.max_tempo => if (bare == s) Known(n) else Fixed({ value: n, raw: s, how: UnitRemoved })
 				_ => Invalid(s)
 			}
 		}

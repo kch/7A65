@@ -16,16 +16,46 @@ Flac :: [].{
 	magic : List(U8)
 	magic = "fLaC".to_utf8()
 
+	## What a metadata block holds, by its type number (RFC 9639 section 8).
+	BlockType : [StreamInfo, Padding, Application, SeekTable, VorbisComment, CueSheet, PictureBlock, OtherBlock(U8)]
+
+	block_type : U8 -> BlockType
+	block_type = |type_number| match type_number {
+		0 => StreamInfo
+		1 => Padding
+		2 => Application
+		3 => SeekTable
+		4 => VorbisComment
+		5 => CueSheet
+		6 => PictureBlock
+		_ => OtherBlock(type_number)
+	}
+
+	## A block header: a byte of the last-block bit and the type, then a
+	## 24-bit length (RFC 9639 section 8.1).
+	block_header : U64
+	block_header = 4
+
+	last_block_bit : U8
+	last_block_bit = 0x80
+
+	type_mask : U8
+	type_mask = 0x7F
+
+	## The type no block may have.
+	invalid_type : U8
+	invalid_type = 127
+
 	read = |bytes| {
 		walked = Flac.read_blocks(bytes)
 		blocks = walked.blocks
-		first_comments = blocks.find_first_index(|b| b.kind == 4)
-		comments = blocks.find_first(|b| b.kind == 4).map_ok(|b| Flac.read_comments(b.data, b.start).comments) ?? []
+		first_comments = blocks.find_first_index(|b| b.kind == VorbisComment)
+		comments = blocks.find_first(|b| b.kind == VorbisComment).map_ok(|b| Flac.read_comments(b.data, b.start).comments) ?? []
 		block_warnings = blocks.map_with_index(
 			|b, i| Model.texts_if([
-				(i == 0 and b.kind != 0, "the first metadata block is not STREAMINFO"),
+				(i == 0 and b.kind != StreamInfo, "the first metadata block is not STREAMINFO"),
 				(b.len > b.room, "metadata runs past the end of the region"),
-				(b.kind == 4 and first_comments != Ok(i), "more than one VORBIS_COMMENT block, the summary uses the first"),
+				(b.kind == VorbisComment and first_comments != Ok(i), "more than one VORBIS_COMMENT block, the summary uses the first"),
 			]),
 		)
 		end_warning = match walked.end {
@@ -33,7 +63,7 @@ Flac :: [].{
 			Invalid(pos) => ["invalid block type 127 at byte ${pos.to_str()}, rest of metadata skipped"]
 			Unended => ["metadata ends without a last block"]
 		}
-		streaminfos = blocks.count_if(|b| b.kind == 0)
+		streaminfos = blocks.count_if(|b| b.kind == StreamInfo)
 		info_warning = Model.texts_if([(streaminfos != 1, "${streaminfos.to_str()} STREAMINFO blocks, there should be one")])
 		{
 			kind: Flac,
@@ -41,7 +71,7 @@ Flac :: [].{
 			flags: [],
 			warnings: block_warnings.join().concat(end_warning).concat(info_warning).concat(Model.repeats(comments.map(|c| c.key).keep_if(|k| k != ""), "key")),
 			frames: blocks.join_map(Flac.block_frames),
-			clean: Flac.clean(comments, blocks.count_if(|b| b.kind == 6)),
+			clean: Flac.clean(comments, blocks.count_if(|b| b.kind == PictureBlock)),
 		}
 	}
 
@@ -52,15 +82,16 @@ Flac :: [].{
 		n = bytes.len()
 		var $pos = Flac.magic.len()
 		var $out = []
-		while $pos + 4 <= n {
+		while $pos + Flac.block_header <= n {
 			head = Bytes.byte(bytes, $pos)
-			kind = U8.bitwise_and(head, 0x7F)
-			if kind == 127 return { blocks: $out, end: Invalid($pos) }
+			type_number = U8.bitwise_and(head, Flac.type_mask)
+			if type_number == Flac.invalid_type return { blocks: $out, end: Invalid($pos) }
+			kind = Flac.block_type(type_number)
 			len = Bytes.be24(bytes, $pos + 1)
-			start = $pos + 4
+			start = $pos + Flac.block_header
 			room = Bytes.sat_sub(n, start)
 			$out = $out.append({ kind, start, len, room, data: bytes.sublist({ start, len: U64.min(len, room) }) })
-			if head >= 0x80 return { blocks: $out, end: Last }
+			if head >= Flac.last_block_bit return { blocks: $out, end: Last }
 			$pos = start + len
 		}
 		{ blocks: $out, end: Unended }
@@ -73,13 +104,13 @@ Flac :: [].{
 		short = Model.texts_if([(b.len > b.room, "block says ${b.len.to_str()} bytes, ${b.room.to_str()} left in the metadata")])
 		frame = |warnings, body| { id: Flac.block_name(b.kind), offset: b.start, size: b.len, flags: [], warnings: short.concat(warnings), encoding: Missing, body }
 		match b.kind {
-			0 => {
+			StreamInfo => {
 				info = Flac.read_streaminfo(b.data)
 				[frame(info.warnings, info.body)]
 			}
-			1 => [frame([], Unknown({ preview: "padding" }))]
-			2 => [frame([], Unknown({ preview: Flac.peek(b.data.take_first(4)) }))]
-			4 => {
+			Padding => [frame([], Unknown({ preview: "padding" }))]
+			Application => [frame([], Unknown({ preview: Flac.peek(b.data.take_first(4)) }))]
+			VorbisComment => {
 				block = Flac.read_comments(b.data, b.start)
 				vendor = match block.vendor {
 					Known(text) => Text([Model.plain(text)])
@@ -87,7 +118,7 @@ Flac :: [].{
 				}
 				[{ ..frame(block.warnings, vendor), encoding: Known(Utf8) }].concat(block.comments.map(|c| c.frame))
 			}
-			6 => {
+			PictureBlock => {
 				pic = Flac.read_picture(b.data)
 				[frame(pic.warnings, pic.body)]
 			}
@@ -95,22 +126,26 @@ Flac :: [].{
 		}
 	}
 
-	block_name : U8 -> Str
+	block_name : BlockType -> Str
 	block_name = |kind| match kind {
-		0 => "STREAMINFO"
-		1 => "PADDING"
-		2 => "APPLICATION"
-		3 => "SEEKTABLE"
-		4 => "VORBIS_COMMENT"
-		5 => "CUESHEET"
-		6 => "PICTURE"
-		_ => "BLOCK ${kind.to_str()}"
+		StreamInfo => "STREAMINFO"
+		Padding => "PADDING"
+		Application => "APPLICATION"
+		SeekTable => "SEEKTABLE"
+		VorbisComment => "VORBIS_COMMENT"
+		CueSheet => "CUESHEET"
+		PictureBlock => "PICTURE"
+		OtherBlock(n) => "BLOCK ${n.to_str()}"
 	}
+
+	## The length of a STREAMINFO block (RFC 9639 section 8.2).
+	streaminfo_len : U64
+	streaminfo_len = 34
 
 	## Sample rate, channels, bits per sample and total samples per channel
 	## (frames), packed from byte 10 as 20, 3, 5 and 36 bits.
 	read_streaminfo = |d| {
-		if d.len() < 34 return { warnings: ["STREAMINFO is ${d.len().to_str()} bytes, not 34"], body: Unknown({ preview: "" }) }
+		if d.len() < Flac.streaminfo_len return { warnings: ["STREAMINFO is ${d.len().to_str()} bytes, not ${Flac.streaminfo_len.to_str()}"], body: Unknown({ preview: "" }) }
 		b10 = Bytes.byte(d, 10).to_u64()
 		b11 = Bytes.byte(d, 11).to_u64()
 		b12 = Bytes.byte(d, 12).to_u64()
@@ -168,7 +203,7 @@ Flac :: [].{
 	## some writers put in comments as base64 are reported by size, not
 	## repeated in the output, and a value too big to read is not decoded.
 	read_comment = |raw, offset, len, cut| {
-		split = match raw.split_first(0x3D) {
+		split = match raw.split_first('=') {
 			Ok({ before, after }) => { key: before, value: after, warnings: [] }
 			Err(_) => { key: [], value: raw, warnings: ["comment without \"=\""] }
 		}
@@ -193,6 +228,10 @@ Flac :: [].{
 		}
 	}
 
+	## The length of a PICTURE block's width, height, depth and color count.
+	dimensions_len : U64
+	dimensions_len = 16
+
 	## A PICTURE block: type, MIME, description, dimensions, then the image.
 	## All lengths are 32-bit big-endian.
 	read_picture = |d| {
@@ -203,8 +242,8 @@ Flac :: [].{
 		desc_at = 8 + mime_len
 		desc_len = Bytes.be32(d, desc_at)
 		desc = Bytes.utf8(d.sublist({ start: desc_at + 4, len: desc_len }))
-		# Width, height, depth and color count sit between description and data.
-		len_at = desc_at + 4 + desc_len + 16
+		# The dimensions sit between the description and the data's length.
+		len_at = desc_at + 4 + desc_len + Flac.dimensions_len
 		size = Bytes.be32(d, len_at)
 		data = d.sublist({ start: len_at + 4, len: size })
 		length_warning = match (len_at + 4 > n, data.len() < size) {
@@ -214,11 +253,11 @@ Flac :: [].{
 		}
 		other_warnings = Model.texts_if([
 			(!(mime.ok and desc.ok), "invalid UTF-8"),
-			(kind > 255, "picture type ${kind.to_str()} is out of range"),
+			(kind > U8.highest.to_u64(), "picture type ${kind.to_str()} is out of range"),
 		])
 		{
 			warnings: length_warning.concat(other_warnings),
-			body: Picture({ mime: mime.text, kind: U64.min(kind, 4294967295).to_u32_wrap(), desc: desc.text, size: data.len(), data, after: Missing }),
+			body: Picture({ mime: mime.text, kind: U64.min(kind, U32.highest.to_u64()).to_u32_wrap(), desc: desc.text, size: data.len(), data, after: Missing }),
 		}
 	}
 
@@ -377,7 +416,7 @@ Comment : { key : Str, value : Model.Source, frame : Model.Frame }
 ## One metadata block as read: its type, where its data starts in the
 ## region, its declared length, the bytes left in the region after its header,
 ## and its data as far as it goes.
-Block : { kind : U8, start : U64, len : U64, room : U64, data : List(U8) }
+Block : { kind : Flac.BlockType, start : U64, len : U64, room : U64, data : List(U8) }
 
 expect {
 	comments = [

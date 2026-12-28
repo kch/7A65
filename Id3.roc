@@ -367,7 +367,7 @@ Id3 :: [].{
 		# don't start with T.
 		if id == "TXXX" or !(id.starts_with("T") or ["GRP1", "MVNM", "MVIN"].contains(id)) return Err(NotText)
 		enc = Bytes.byte(d, 0)
-		raw = Id3.terms(d.drop_first(1), if (enc == 1 or enc == 2) 2 else 1)
+		raw = Id3.terms(d.drop_first(1), Id3.term_width(enc))
 		first = raw.first() ?? []
 		Ok(Text(raw.map_with_index(|v, i| if (i == 0) Id3.decode_checked(v, enc, major) else Id3.decode_later(first, v, enc, major))))
 	}
@@ -481,9 +481,11 @@ Id3 :: [].{
 		match id {
 			_ if raw_id == "PIC" => {
 				# ID3v2.2 pictures name the format in 3 bytes instead of a MIME type.
-				format = Bytes.latin1(d.sublist({ start: 1, len: 3 }))
-				desc = Id3.take_term(d, 5, enc)
-				Picture({ mime: format, kind: Bytes.byte(d, 4).to_u32(), desc: Id3.decode(desc.value, enc), size: Bytes.sat_sub(d.len(), desc.next), data: d.drop_first(desc.next), after: Id3.after_image(d.drop_first(desc.next)) })
+				# The picture type byte follows it, then the description.
+				format = Bytes.latin1(d.sublist({ start: 1, len: Id3.format_len }))
+				type_at = 1 + Id3.format_len
+				desc = Id3.take_term(d, type_at + 1, enc)
+				Picture({ mime: format, kind: Bytes.byte(d, type_at).to_u32(), desc: Id3.decode(desc.value, enc), size: Bytes.sat_sub(d.len(), desc.next), data: d.drop_first(desc.next), after: Id3.after_image(d.drop_first(desc.next)) })
 			}
 			"TXXX" => {
 				desc = Id3.take_term(d, 1, enc)
@@ -561,13 +563,21 @@ Id3 :: [].{
 		$ids
 	}
 
+	## The length of the language code in COMM and USLT, and of the image
+	## format name in an ID3v2.2 PIC (ID3v2.2 sections 4.11 and 4.15).
+	lang_len : U64
+	lang_len = 3
+
+	format_len : U64
+	format_len = 3
+
 	## A COMM or USLT body: language, description, and the text, checked and
 	## repaired like a text frame's values.
 	read_note : List(U8), U8, U8 -> Model.Note
 	read_note = |d, enc, major| {
-		desc = Id3.take_term(d, 4, enc)
+		desc = Id3.take_term(d, 1 + Id3.lang_len, enc)
 		text = Id3.take_term(d, desc.next, enc)
-		{ lang: Bytes.latin1(d.sublist({ start: 1, len: 3 })), desc: Id3.decode(desc.value, enc), text: Id3.decode_checked(text.value, enc, major) }
+		{ lang: Bytes.latin1(d.sublist({ start: 1, len: Id3.lang_len })), desc: Id3.decode(desc.value, enc), text: Id3.decode_checked(text.value, enc, major) }
 	}
 
 	# ID3v1 and Enhanced TAG
@@ -991,13 +1001,18 @@ Id3 :: [].{
 
 	# Text
 
+	## The width of the terminator, and of a code unit, in text of encoding
+	## `enc`: 2 for UTF-16, with a byte order mark (1) or big-endian (2).
+	term_width : U8 -> U64
+	term_width = |enc| if (enc == 1 or enc == 2) 2 else 1
+
 	## The values of a text frame: one per terminator-separated string, with
 	## an empty trailing value from a final terminator dropped.
 	text_values : List(U8), U8 -> List(Str)
 	## In UTF-16 with a byte order mark, values after the first may leave the
 	## mark out; they take the first value's byte order.
 	text_values = |d, enc| {
-		values = Id3.terms(d, if (enc == 1 or enc == 2) 2 else 1)
+		values = Id3.terms(d, Id3.term_width(enc))
 		first = values.first() ?? []
 		values.map_with_index(|v, i| Id3.decode(v, if (i == 0) enc else Id3.later_encoding(first, v, enc)))
 	}
@@ -1015,7 +1030,7 @@ Id3 :: [].{
 	## aligned NULs for UTF-16), and where the next string starts.
 	take_term : List(U8), U64, U8 -> { value : List(U8), next : U64 }
 	take_term = |d, start, enc| {
-		width = if (enc == 1 or enc == 2) 2 else 1
+		width = Id3.term_width(enc)
 		rest = d.drop_first(start)
 		match Id3.term_at(rest, width) {
 			Ok(i) => { value: rest.take_first(i), next: start + i + width }
@@ -1042,7 +1057,7 @@ Id3 :: [].{
 	decode : List(U8), U8 -> Str
 	decode = |bytes, enc| {
 		# UTF-16 comes in pairs: a lone trailing byte is a writer's stray terminator.
-		b = if ((enc == 1 or enc == 2) and bytes.len() % 2 == 1) bytes.drop_last(1) else bytes
+		b = if (Id3.term_width(enc) == 2 and bytes.len() % 2 == 1) bytes.drop_last(1) else bytes
 		match enc {
 			0 => Bytes.latin1(b)
 			1 =>
