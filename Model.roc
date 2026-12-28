@@ -131,6 +131,9 @@ Model :: [].{
 		## A frame stored zlib-compressed, kept as stored for whoever wants to
 		## inflate it, with the size it declares once decompressed.
 		Compressed({ decompressed : Opt(U64), data : List(U8) }),
+		## A TRAKTOR4 PRIV frame whose data was read: the data's size, owner
+		## left out, and the analysis it holds.
+		Traktor({ size : U64, analysis : TraktorAnalysis }),
 		Encrypted,
 		Unknown({ preview : Str }),
 	]
@@ -158,6 +161,8 @@ Model :: [].{
 		energy : Field(U8),
 		## The DJ apps that stored their own data in the file: "Traktor", "Serato".
 		dj_data : List(Str),
+		## Traktor's analysis, from the first TRAKTOR4 frame that could be read.
+		traktor : Opt(TraktorAnalysis),
 		compilation : Opt(Bool),
 		rating : Opt(Rating),
 		composer : Field(Str),
@@ -491,6 +496,7 @@ Model :: [].{
 		key: Missing,
 		energy: Missing,
 		dj_data: [],
+		traktor: Missing,
 		compilation: Missing,
 		rating: Missing,
 		composer: Missing,

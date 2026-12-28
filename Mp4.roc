@@ -371,6 +371,7 @@ Mp4 :: [].{
 				(items.any(|i| i.id == "NITR" or i.desc.starts_with("com.native-instruments")), "Traktor"),
 				(items.any(|i| i.desc.starts_with("com.serato")), "Serato"),
 			]),
+			traktor: Missing,
 			compilation: match compilation {
 				Known(n) => Known(n != 0)
 				Missing => Missing

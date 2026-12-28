@@ -205,8 +205,34 @@ Tags :: [].{
 					Missing => []
 				}),
 		)
+		Traktor({ size, analysis }) => ("traktor", [("owner", JsonOut.str("TRAKTOR4")), ("data_size", JsonOut.num(size)), ("traktor", Tags.traktor_json(analysis))])
 		Encrypted => ("encrypted", [])
 		Unknown({ preview }) => ("unknown", [("preview", JsonOut.str(preview))])
+	}
+
+	## Traktor's analysis: what Traktor wrote of it, the cue points, loops and
+	## grid markers always, as lists that may be empty. Times are in
+	## milliseconds and hot cue slots count from 0, both as stored.
+	traktor_json : Model.TraktorAnalysis -> Str
+	traktor_json = |a| {
+		known = |key, o, f| match o {
+			Known(v) => [(key, f(v))]
+			Missing => []
+		}
+		hotcue = |h| known("hotcue", h, JsonOut.num)
+		millis = |m| Model.Millis.to_str(m)
+		cue = |c| JsonOut.obj([("name", JsonOut.str(c.name)), ("kind", JsonOut.str(Model.cue_kind_name(c.kind))), ("start_ms", millis(c.start))].concat(hotcue(c.hotcue)))
+		loop = |l| JsonOut.obj([("name", JsonOut.str(l.name)), ("start_ms", millis(l.start)), ("length_ms", millis(l.length))].concat(hotcue(l.hotcue)))
+		marker = |g| JsonOut.obj([("name", JsonOut.str(g.name)), ("start_ms", millis(g.start))].concat(hotcue(g.hotcue)))
+		JsonOut.obj(
+			known("version", a.version, |v| v.to_str())
+				.concat(known("analyzed", a.analyzed, |d| JsonOut.str(Model.Date.to_str(d))))
+				.concat(known("bpm", a.bpm, Model.Bpm.to_str))
+				.concat(known("bpm_quality", a.bpm_quality, |q| JsonOut.num(q.value().to_u64())))
+				.concat(known("key", a.key, |k| JsonOut.str(Model.MusicalKey.name(k))))
+				.concat(known("camelot", a.key, |k| JsonOut.str(Model.MusicalKey.camelot(k))))
+				.concat([("cues", JsonOut.arr(a.cues.map(cue))), ("loops", JsonOut.arr(a.loops.map(loop))), ("grid", JsonOut.arr(a.grid.map(marker)))]),
+		)
 	}
 
 	## An optional value passed through a function.
@@ -252,6 +278,12 @@ Tags :: [].{
 			.concat(s("camelot", Model.usable(c.key) |> Tags.map_opt(Model.MusicalKey.camelot)))
 			.concat(n("energy", Model.usable(c.energy) |> Tags.map_opt(|e| e.to_u64())))
 			.concat(if (c.dj_data.is_empty()) [] else [("dj_data", JsonOut.strs(c.dj_data))])
+			.concat(
+				match c.traktor {
+					Known(a) => [("traktor", Tags.traktor_json(a))]
+					Missing => []
+				},
+			)
 			.concat(
 				match c.compilation {
 					Known(v) => [("compilation", JsonOut.bool(v))]
@@ -368,4 +400,25 @@ expect {
 expect {
 	repaired = { text: "S\u(f8)", repair: Known({ stored: "S\u(c3)\u(b8)", bytes: [0x53, 0xC3, 0xB8], how: Utf8AsLatin1 }) }
 	Tags.values_json([Model.plain("a"), repaired]) == "[{\"text\":\"a\"},{\"text\":\"S\u(f8)\",\"stored\":\"S\u(c3)\u(b8)\",\"bytes\":\"53c3b8\",\"fix\":\"utf8-as-latin1\"}]"
+}
+
+# A TRAKTOR4 PRIV frame is decoded, on the frame and in the clean record; one
+# that can't be read stays an owned frame with a warning saying why.
+expect {
+	le = |n| [n % 256, n // 256, 0, 0].map(|x| x.to_u8_wrap())
+	chunk = |stored_id, kids, payload| stored_id.to_utf8().concat(le(payload.len())).concat(le(kids)).concat(payload)
+	leaves = chunk("MPBH", 0, [0, 0, 0, 0x43]).concat(chunk("YEKM", 0, [21, 0, 0, 0]))
+	good = chunk("DMRT", 1, chunk("ATAD", 2, leaves))
+	priv = |data| {
+		body = "TRAKTOR4".to_utf8().append(0).concat(data)
+		"PRIV".to_utf8().concat([0, 0, 0, body.len().to_u8_wrap(), 0, 0]).concat(body)
+	}
+	tag = |frames| [0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames)
+	analysis = "{\"bpm\":128,\"key\":\"Am\",\"camelot\":\"8A\",\"cues\":[],\"loops\":[],\"grid\":[]}"
+	read = Tags.parse(tag(priv(good)))
+	broken = Tags.parse(tag(priv(good.drop_last(1))))
+	read.contains("\"dj_data\":[\"Traktor\"],\"traktor\":${analysis}")
+		and read.contains("\"warnings\":[],\"type\":\"traktor\",\"owner\":\"TRAKTOR4\",\"data_size\":${good.len().to_str()},\"traktor\":${analysis}}")
+		and broken.contains("\"warnings\":[\"Traktor data could not be read: chunk \\\"TRMD\\\" says 44 bytes, more than its parent holds\"],\"type\":\"owned\",\"owner\":\"TRAKTOR4\"")
+		and broken.contains("\"dj_data\":[\"Traktor\"]}")
 }

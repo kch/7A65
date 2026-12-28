@@ -237,6 +237,7 @@ Flac :: [].{
 			key: Model.key_from(Flac.first(comments, ["KEY", "INITIALKEY"])),
 			energy: Model.energy_from(Flac.first(comments, ["ENERGYLEVEL", "ENERGY"])),
 			dj_data: Model.texts_if([(comments.any(|c| c.key.starts_with("SERATO_")), "Serato")]),
+			traktor: Missing,
 			compilation: Model.flag(Flac.first(comments, ["COMPILATION"])),
 			rating,
 			composer: text(["COMPOSER"]),

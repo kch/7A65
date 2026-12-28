@@ -9,6 +9,7 @@
 import Bytes
 import Model
 import Names
+import Traktor
 
 Id3 :: [].{
 
@@ -180,7 +181,7 @@ Id3 :: [].{
 	read_frame = |major, id, size, f1, f2, data, tag_unsync| match major {
 		2 => {
 			got = Id3.read_body(major, id, data)
-			{ id, size, flags: [], warnings: [], encoding: got.encoding, body: got.body }
+			{ id, size, flags: [], warnings: got.warnings, encoding: got.encoding, body: got.body }
 		}
 		3 => Id3.read_v23_frame(id, size, f1, f2, data)
 		_ => Id3.read_v24_frame(id, size, f1, f2, data, tag_unsync)
@@ -201,11 +202,11 @@ Id3 :: [].{
 		])
 		skip = (if (compressed) 4 else 0) + (if (encrypted) 1 else 0) + (if (grouped) 1 else 0)
 		got = match (encrypted, compressed) {
-			(True, _) => { body: Encrypted, encoding: Missing }
-			(_, True) => { body: Compressed({ decompressed: Known(Bytes.be32(data, 0)), data: data.drop_first(skip) }), encoding: Missing }
+			(True, _) => { body: Encrypted, encoding: Missing, warnings: [] }
+			(_, True) => { body: Compressed({ decompressed: Known(Bytes.be32(data, 0)), data: data.drop_first(skip) }), encoding: Missing, warnings: [] }
 			_ => Id3.read_body(3, id, data.drop_first(skip))
 		}
-		{ id, size, flags, warnings: [], encoding: got.encoding, body: got.body }
+		{ id, size, flags, warnings: got.warnings, encoding: got.encoding, body: got.body }
 	}
 
 	read_v24_frame : Str, U64, U8, U8, List(U8), Bool -> Model.Frame
@@ -235,11 +236,11 @@ Id3 :: [].{
 		# The data length indicator, when given, is the size once decompressed.
 		declared = if (length_given) Known(Id3.syncsafe(data, skip - 4)) else Missing
 		got = match (encrypted, compressed) {
-			(True, _) => { body: Encrypted, encoding: Missing }
-			(_, True) => { body: Compressed({ decompressed: declared, data: payload }), encoding: Missing }
+			(True, _) => { body: Encrypted, encoding: Missing, warnings: [] }
+			(_, True) => { body: Compressed({ decompressed: declared, data: payload }), encoding: Missing, warnings: [] }
 			_ => Id3.read_body(4, id, payload)
 		}
-		warnings = Model.texts_if([(raw_anyway, "unsynchronization flag set, but the data was written raw; read as stored")])
+		warnings = got.warnings.concat(Model.texts_if([(raw_anyway, "unsynchronization flag set, but the data was written raw; read as stored")]))
 		{ id, size, flags, warnings, encoding: got.encoding, body: got.body }
 	}
 
@@ -299,16 +300,24 @@ Id3 :: [].{
 	looks_unsynchronized : List(U8) -> Bool
 	looks_unsynchronized = |b| !List.map2(b, b.drop_first(1), |prev, x| prev == 0xFF and x >= 0xE0).contains(True)
 
-	## The body of one frame, by what the frame ID says it holds, and for a
-	## frame of text values the encoding its first byte declares.
-	read_body : U8, Str, List(U8) -> { body : Model.Body, encoding : Model.Opt(Model.TextEncoding) }
+	## The body of one frame, by what the frame ID says it holds, for a frame
+	## of text values the encoding its first byte declares, and warnings about
+	## data the body couldn't decode.
+	read_body : U8, Str, List(U8) -> { body : Model.Body, encoding : Model.Opt(Model.TextEncoding), warnings : List(Str) }
 	read_body = |major, raw_id, d| {
 		body = Id3.repaired_body(major, raw_id, d) ?? Id3.plain_body(major, raw_id, d)
 		encoding = match body {
 			Text(_) | UserText(_) => Id3.declared_encoding(d)
 			_ => Missing
 		}
-		{ body, encoding }
+		match body {
+			Owned({ owner, size, .. }) if owner == "TRAKTOR4" and raw_id == "PRIV" =>
+				match Traktor.decode(d.take_last(size)) {
+					Ok(analysis) => { body: Traktor({ size, analysis }), encoding, warnings: [] }
+					Err(damage) => { body, encoding, warnings: ["Traktor data could not be read: ${Traktor.why(damage)}"] }
+				}
+			_ => { body, encoding, warnings: [] }
+		}
 	}
 
 	## The encoding a frame's first byte names: 0 Latin-1, 1 UTF-16 with a
@@ -552,9 +561,10 @@ Id3 :: [].{
 			key: Model.key_from(text(["TKEY", "TKE"])),
 			energy: Model.energy_from(Id3.user_text(frames, "energylevel")),
 			dj_data: Model.texts_if([
-				(frames.any(|f| match f.body { Owned({ owner, .. }) => owner == "TRAKTOR4", _ => False }), "Traktor"),
+				(frames.any(|f| match f.body { Owned({ owner, .. }) => owner == "TRAKTOR4", Traktor(_) => True, _ => False }), "Traktor"),
 				(frames.any(|f| match f.body { Object({ desc, .. }) => desc.starts_with("Serato"), _ => False }), "Serato"),
 			]),
+			traktor: Model.opt(frames.keep_oks(Id3.traktor_of).first()),
 			compilation: Model.flag(text(["TCMP", "TCP"])),
 			rating: match rating {
 				Known(r) if r > 0 => Known(Popm(r))
@@ -573,6 +583,13 @@ Id3 :: [].{
 				_ => False
 			}),
 		}
+	}
+
+	## A frame's Traktor analysis, when it holds one.
+	traktor_of : Model.Frame -> Try(Model.TraktorAnalysis, [NotTraktor])
+	traktor_of = |f| match f.body {
+		Traktor({ analysis, .. }) => Ok(analysis)
+		_ => Err(NotTraktor)
 	}
 
 	## The first non-empty text frame among `ids` as a field: Fixed when
