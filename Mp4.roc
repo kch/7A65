@@ -378,6 +378,9 @@ Mp4 :: [].{
 			},
 			composer: text("\u(a9)wrt"),
 			grouping: text("\u(a9)grp"),
+			work: text("\u(a9)wrk"),
+			movement_name: text("\u(a9)mvn"),
+			movement: Model.position_of(Mp4.first_number(items, "\u(a9)mvi"), Mp4.first_number(items, "\u(a9)mvc")),
 			pictures: items.keep_if(|i| i.id == "covr").join_map(|i| i.values).count_if(
 				|v| match v {
 					Image(_, _, _) => True

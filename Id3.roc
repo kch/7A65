@@ -257,7 +257,9 @@ Id3 :: [].{
 	repaired_body : U8, Str, List(U8) -> Try({ body : Model.Body, fixed : List(Model.Repair) }, [NotText])
 	repaired_body = |major, raw_id, d| {
 		id = if (major == 2) Names.v23_id(raw_id) else raw_id
-		if id == "TXXX" or !id.starts_with("T") return Err(NotText)
+		# iTunes writes the grouping and the movement in text frames whose IDs
+		# don't start with T.
+		if id == "TXXX" or !(id.starts_with("T") or ["GRP1", "MVNM", "MVIN"].contains(id)) return Err(NotText)
 		enc = Bytes.byte(d, 0)
 		raw = Id3.terms(d.drop_first(1), if (enc == 1 or enc == 2) 2 else 1)
 		rest_enc = match raw.first() {
@@ -476,6 +478,7 @@ Id3 :: [].{
 		track = Model.position(text(["TRCK", "TRK"]))
 		disc = Model.position(text(["TPOS", "TPA"]))
 		date = Model.date_from(Id3.date_of(frames))
+		has_grp1 = frames.any(|f| f.id == "GRP1")
 		rating = Id3.first_rating(frames)
 		{
 			title: Id3.first_field(frames, ["TIT2", "TT2"]),
@@ -500,7 +503,12 @@ Id3 :: [].{
 				_ => Missing
 			},
 			composer: Id3.first_field(frames, ["TCOM", "TCM"]),
-			grouping: Id3.first_field(frames, ["TIT1", "TT1"]),
+			# iTunes 12.5 moved the grouping to GRP1 and gave TIT1 to the work, so
+			# TIT1 is the work only in a tag that has GRP1.
+			grouping: if (has_grp1) Id3.first_field(frames, ["GRP1"]) else Id3.first_field(frames, ["TIT1", "TT1"]),
+			work: if (has_grp1) Id3.first_field(frames, ["TIT1", "TT1"]) else Missing,
+			movement_name: Id3.first_field(frames, ["MVNM"]),
+			movement: Model.position(text(["MVIN"])),
 			pictures: frames.keep_oks(Model.picture_of).len(),
 			lyrics: frames.any(|f| match f.body {
 				Lyrics(n) => n.text.trim() != ""
@@ -964,4 +972,19 @@ expect {
 	frames = frame("TIT2", [0, 0x93, 0x48, 0x69, 0x94])
 	t = Id3.read([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames))
 	t.clean.title == Fixed({ value: "\u(201C)Hi\u(201D)", raw: "\u(93)Hi\u(94)", how: Windows1252AsLatin1 })
+}
+
+# With GRP1 (iTunes 12.5 and later) TIT1 is the work; without it, the grouping.
+expect {
+	frame = |id, body| id.to_utf8().concat([0, 0, 0, body.len().to_u8_wrap(), 0, 0]).concat(body)
+	tag = |frames| [0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, frames.len().to_u8_wrap()].concat(frames)
+	new = Id3.read(tag(frame("TIT1", [0].concat("Tabula Rasa".to_utf8())).concat(frame("GRP1", [0].concat("Minimalism".to_utf8()))).concat(frame("MVNM", [0].concat("Ludus".to_utf8()))).concat(frame("MVIN", [0].concat("1/2".to_utf8())))))
+	old = Id3.read(tag(frame("TIT1", [0].concat("Late Night".to_utf8()))))
+	new.clean.work == Known("Tabula Rasa")
+		and new.clean.grouping == Known("Minimalism")
+		and new.clean.movement_name == Known("Ludus")
+		and Model.number_of(new.clean.movement) == Known(1)
+		and Model.total_of(new.clean.movement) == Known(2)
+		and old.clean.grouping == Known("Late Night")
+		and old.clean.work == Missing
 }

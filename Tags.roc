@@ -188,9 +188,13 @@ Tags :: [].{
 			)
 			.concat(s("composer", Model.usable(c.composer)))
 			.concat(s("grouping", Model.usable(c.grouping)))
+			.concat(s("work", Model.usable(c.work)))
+			.concat(s("movement_name", Model.usable(c.movement_name)))
+			.concat(n("movement", Model.number_of(c.movement)))
+			.concat(n("movement_total", Model.total_of(c.movement)))
 			.concat(if (c.pictures == 0) [] else [("pictures", JsonOut.num(c.pictures))])
 			.concat(if (c.lyrics) [("lyrics", JsonOut.bool(True))] else [])
-		verdicts = [("date", Tags.judged(c.date)), ("track", Tags.judged(c.track)), ("disc", Tags.judged(c.disc)), ("bpm", Tags.judged(c.bpm)), ("key", Tags.judged(c.key)), ("energy", Tags.judged(c.energy)), ("title", Tags.judged(c.title)), ("artist", Tags.judged(c.artist)), ("album", Tags.judged(c.album)), ("album_artist", Tags.judged(c.album_artist)), ("composer", Tags.judged(c.composer)), ("grouping", Tags.judged(c.grouping))]
+		verdicts = [("date", Tags.judged(c.date)), ("track", Tags.judged(c.track)), ("disc", Tags.judged(c.disc)), ("bpm", Tags.judged(c.bpm)), ("key", Tags.judged(c.key)), ("energy", Tags.judged(c.energy)), ("title", Tags.judged(c.title)), ("artist", Tags.judged(c.artist)), ("album", Tags.judged(c.album)), ("album_artist", Tags.judged(c.album_artist)), ("composer", Tags.judged(c.composer)), ("grouping", Tags.judged(c.grouping)), ("work", Tags.judged(c.work)), ("movement", Tags.judged(c.movement))]
 		fixed = verdicts.keep_oks(|(name, j)| match j { Repaired(raw, how) => Ok(JsonOut.obj([("field", JsonOut.str(name)), ("raw", JsonOut.str(raw)), ("how", JsonOut.str(how))])), _ => Err(None) })
 		invalid = verdicts.keep_oks(|(name, j)| match j { Unusable(raw) => Ok(JsonOut.obj([("field", JsonOut.str(name)), ("raw", JsonOut.str(raw))])), _ => Err(None) })
 		JsonOut.obj(

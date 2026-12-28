@@ -243,6 +243,9 @@ Flac :: [].{
 			rating,
 			composer: text(["COMPOSER"]),
 			grouping: text(["GROUPING", "CONTENTGROUP"]),
+			work: text(["WORK"]),
+			movement_name: text(["MOVEMENTNAME"]),
+			movement: Flac.with_total(Model.position(Flac.first(comments, ["MOVEMENT"])), Flac.first(comments, ["MOVEMENTTOTAL"])),
 			pictures,
 			lyrics: !Flac.values(comments, "LYRICS").is_empty() or !Flac.values(comments, "UNSYNCEDLYRICS").is_empty(),
 		}

@@ -462,6 +462,11 @@ Model :: [].{
 		rating : Opt(Rating),
 		composer : Field(Str),
 		grouping : Field(Str),
+		## Classical works, as iTunes 12.5 and later tag them: the work, and the
+		## movement's name and position within the work.
+		work : Field(Str),
+		movement_name : Field(Str),
+		movement : Field(Position),
 		pictures : U64,
 		lyrics : Bool,
 	}
@@ -607,6 +612,9 @@ Model :: [].{
 		rating: Missing,
 		composer: Missing,
 		grouping: Missing,
+		work: Missing,
+		movement_name: Missing,
+		movement: Missing,
 		pictures: 0,
 		lyrics: False,
 	}

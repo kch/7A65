@@ -82,6 +82,8 @@ func renderTag(w io.Writer, p palette, t Tag) {
 	field("dj data", strings.Join(c.DJData, ", "))
 	field("composer", str(c.Composer))
 	field("grouping", str(c.Grouping))
+	field("work", str(c.Work))
+	field("movement", strings.Trim(position(c.Movement, c.MovementTotal)+" "+str(c.MovementName), " "))
 	if c.Pictures > 0 {
 		field("pictures", strconv.FormatUint(c.Pictures, 10))
 	}
@@ -266,6 +268,10 @@ func renderBrief(w io.Writer, r FileResult, color bool, mode coverMode, terminal
 		field("Album", str(c.Album), "")
 		field("Grouping", str(c.Grouping), "")
 		field("Composer", str(c.Composer), "")
+		field("Work", str(c.Work), "")
+		if mv := of(c.Movement, c.MovementTotal); mv != "" || c.MovementName != nil {
+			field("Movement", strings.Trim(mv+": "+str(c.MovementName), ": "), "")
+		}
 		field("Genre", strings.Join(c.Genres, ", "), "")
 		for _, r := range c.Invalid {
 			label := map[string]string{"date": "Year", "track": "Track", "disc": "Disc", "key": "Key", "bpm": "BPM", "energy": "Energy"}[r.Field]

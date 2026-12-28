@@ -56,32 +56,36 @@ type Tag struct {
 
 // Clean is the tag's fields in one shape, whatever the tag's version.
 type Clean struct {
-	Title       *string  `json:"title"`
-	Artist      *string  `json:"artist"`
-	Album       *string  `json:"album"`
-	AlbumArtist *string  `json:"album_artist"`
-	Track       *uint64  `json:"track"`
-	TrackTotal  *uint64  `json:"track_total"`
-	Disc        *uint64  `json:"disc"`
-	DiscTotal   *uint64  `json:"disc_total"`
-	Date        *string  `json:"date"`
-	Year        *uint64  `json:"year"`
-	Genres      []string `json:"genres"`
-	Comment     *string  `json:"comment"`
-	BPM         *string  `json:"bpm"`
-	Key         *string  `json:"key"`
-	Camelot     *string  `json:"camelot"`
-	Energy      *uint64  `json:"energy"`
-	DJData      []string `json:"dj_data"`
-	Compilation *bool    `json:"compilation"`
-	Rating      *uint64  `json:"rating"`
-	Stars       *uint64  `json:"stars"`
-	Composer    *string  `json:"composer"`
-	Grouping    *string  `json:"grouping"`
-	Pictures    uint64   `json:"pictures"`
-	Lyrics      bool     `json:"lyrics"`
-	Fixed       []Fix    `json:"fixed"`
-	Invalid     []Raw    `json:"invalid"`
+	Title         *string  `json:"title"`
+	Artist        *string  `json:"artist"`
+	Album         *string  `json:"album"`
+	AlbumArtist   *string  `json:"album_artist"`
+	Track         *uint64  `json:"track"`
+	TrackTotal    *uint64  `json:"track_total"`
+	Disc          *uint64  `json:"disc"`
+	DiscTotal     *uint64  `json:"disc_total"`
+	Date          *string  `json:"date"`
+	Year          *uint64  `json:"year"`
+	Genres        []string `json:"genres"`
+	Comment       *string  `json:"comment"`
+	BPM           *string  `json:"bpm"`
+	Key           *string  `json:"key"`
+	Camelot       *string  `json:"camelot"`
+	Energy        *uint64  `json:"energy"`
+	DJData        []string `json:"dj_data"`
+	Compilation   *bool    `json:"compilation"`
+	Rating        *uint64  `json:"rating"`
+	Stars         *uint64  `json:"stars"`
+	Composer      *string  `json:"composer"`
+	Work          *string  `json:"work"`
+	MovementName  *string  `json:"movement_name"`
+	Movement      *uint64  `json:"movement"`
+	MovementTotal *uint64  `json:"movement_total"`
+	Grouping      *string  `json:"grouping"`
+	Pictures      uint64   `json:"pictures"`
+	Lyrics        bool     `json:"lyrics"`
+	Fixed         []Fix    `json:"fixed"`
+	Invalid       []Raw    `json:"invalid"`
 }
 
 // Fix is a clean field repaired from what the tag held, and how.

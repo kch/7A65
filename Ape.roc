@@ -117,6 +117,7 @@ Ape :: [].{
 		date = Model.date_from(first(["year", "date"]))
 		genres = items.keep_if(|item| item.key == "genre").join_map(|item| item.values.map(Str.trim)).keep_if(|v| v != "")
 		{
+			..Model.empty_clean,
 			title: first(["title"]),
 			artist: first(["artist"]),
 			album: first(["album"]),
@@ -129,12 +130,9 @@ Ape :: [].{
 			bpm: Model.tempo_from(first(["bpm"])),
 			key: Model.key_from(first(["key", "initialkey"])),
 			energy: Model.energy_from(first(["energylevel"])),
-			dj_data: [],
 			compilation: Model.flag(first(["compilation"])),
-			rating: Missing,
 			composer: first(["composer"]),
 			grouping: first(["grouping", "contentgroup"]),
-			pictures: 0,
 			lyrics: first(["lyrics"]) != Missing,
 		}
 	}
