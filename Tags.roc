@@ -40,8 +40,9 @@ Tags :: [].{
 
 	## A tag with UTF-8 encoded twice undone in its text frames and clean
 	## text fields, each repair recorded on its value. ID3 does this while
-	## decoding, since its frames say which encoding they used; APE, FLAC and
-	## MP4 text is always UTF-8, so the check runs here.
+	## decoding, since its frames say which encoding they used; APE and FLAC
+	## text is always UTF-8 and MP4 text UTF-8 or UTF-16BE, so the check runs
+	## here.
 	repair_utf8 : Model.Tag -> Model.Tag
 	repair_utf8 = |t| {
 		frame_fixed = |f| match f.body {
