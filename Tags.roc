@@ -2,6 +2,7 @@
 ## the region's magic, and writes tags out as JSON for the host.
 
 import Ape
+import Bytes
 import Flac
 import Id3
 import JsonOut
@@ -33,18 +34,58 @@ Tags :: [].{
 	read = |bytes| {
 		# An APE tag without a header starts with its first item; its footer ends the region.
 		n = bytes.len()
-		if n >= 32 and bytes.sublist({ start: n - 32, len: 8 }) == "APETAGEX".to_utf8() and bytes.sublist({ start: 0, len: 8 }) != "APETAGEX".to_utf8() return Ape.read(bytes)
+		if n >= 32 and bytes.sublist({ start: n - 32, len: 8 }) == "APETAGEX".to_utf8() and bytes.sublist({ start: 0, len: 8 }) != "APETAGEX".to_utf8() return Tags.repair_utf8(Ape.read(bytes))
 		Tags.read_magic(bytes)
 	}
 
 	## The typed tag for a region, picked by the magic it starts with.
+	## A tag with UTF-8 encoded twice undone in its text frames and clean
+	## text fields, each repair recorded. ID3 does this while decoding, since
+	## its frames say which encoding they used; APE, FLAC and MP4 text is
+	## always UTF-8, so the check runs here.
+	repair_utf8 : Model.Tag -> Model.Tag
+	repair_utf8 = |t| {
+		frame_fixed = |f| match f.body {
+			Text(values) => {
+				checked = values.map(|v| (v, Bytes.undo_double_utf8(v)))
+				fixes = checked.keep_oks(|(v, r)| r.map_ok(|_| { raw: v, how: DoubleEncodedUtf8 }))
+				{ ..f, body: Text(checked.map(|(v, r)| r ?? v)), fixed: f.fixed.concat(fixes) }
+			}
+			_ => f
+		}
+		field = |fld| match fld {
+			Known(v) => match Bytes.undo_double_utf8(v) {
+				Ok(fixed) => Fixed({ value: fixed, raw: v, how: DoubleEncodedUtf8 })
+				Err(_) => fld
+			}
+			_ => fld
+		}
+		c = t.clean
+		{
+			..t,
+			frames: t.frames.map(frame_fixed),
+			clean: {
+				..c,
+				title: field(c.title),
+				artist: field(c.artist),
+				album: field(c.album),
+				album_artist: field(c.album_artist),
+				comment: field(c.comment),
+				composer: field(c.composer),
+				grouping: field(c.grouping),
+				work: field(c.work),
+				movement_name: field(c.movement_name),
+			},
+		}
+	}
+
 	read_magic : List(U8) -> Model.Tag
 	read_magic = |bytes| match bytes {
 		[0x49, 0x44, 0x33, ..] | [0x54, 0x41, 0x47, ..] => Id3.read(bytes)
-		[0x41, 0x50, 0x45, 0x54, 0x41, 0x47, 0x45, 0x58, ..] => Ape.read(bytes)
+		[0x41, 0x50, 0x45, 0x54, 0x41, 0x47, 0x45, 0x58, ..] => Tags.repair_utf8(Ape.read(bytes))
 		[0x4C, 0x59, 0x52, 0x49, 0x43, 0x53, 0x42, 0x45, 0x47, 0x49, 0x4E, ..] => Lyrics3.read(bytes)
-		[0x66, 0x4C, 0x61, 0x43, ..] => Flac.read(bytes)
-		[_, _, _, _, 0x6D, 0x6F, 0x6F, 0x76, ..] => Mp4.read(bytes)
+		[0x66, 0x4C, 0x61, 0x43, ..] => Tags.repair_utf8(Flac.read(bytes))
+		[_, _, _, _, 0x6D, 0x6F, 0x6F, 0x76, ..] => Tags.repair_utf8(Mp4.read(bytes))
 		_ => Model.unknown(bytes, "region does not start with a tag this reader knows")
 	}
 
@@ -247,4 +288,13 @@ expect {
 		}
 		_ => False
 	}
+}
+
+# Double-encoded UTF-8 in FLAC text is undone, in the frame and the clean title.
+expect {
+	comment = "TITLE=Para\u(c3)\u(ad)so".to_utf8()
+	vc = [7, 0, 0, 0].concat("vendor1".to_utf8()).concat([1, 0, 0, 0]).concat([comment.len().to_u8_wrap(), 0, 0, 0]).concat(comment)
+	block = [0x84, 0, 0, vc.len().to_u8_wrap()].concat(vc)
+	t = Tags.read("fLaC".to_utf8().concat(block))
+	t.clean.title == Fixed({ value: "Para\u(ed)so", raw: "Para\u(c3)\u(ad)so", how: DoubleEncodedUtf8 })
 }

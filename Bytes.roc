@@ -76,6 +76,18 @@ Bytes :: [].{
 			.map_ok(|state| state.out)
 
 
+	## Text that is UTF-8 read as Latin-1 and encoded again ("JosÃ©"), undone:
+	## every character is below 0x100, some are above 0x7F, and their bytes
+	## make valid UTF-8 with a character above 0x7F.
+	undo_double_utf8 : Str -> Try(Str, [NotDouble])
+	undo_double_utf8 = |s| {
+		b = s.to_utf8()
+		if !b.any(|x| x >= 0x80) return Err(NotDouble)
+		bytes = Bytes.latin1_bytes(s) ? |_| NotDouble
+		if !bytes.any(|x| x >= 0x80) return Err(NotDouble)
+		Str.from_utf8(bytes).map_err(|_| NotDouble)
+	}
+
 	## UTF-8 bytes as text, with whether they were valid; invalid bytes read
 	## as replacement characters.
 	utf8 : List(U8) -> { text : Str, ok : Bool }

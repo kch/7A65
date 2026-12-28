@@ -292,22 +292,10 @@ Id3 :: [].{
 				{ text: declared, repair: Known({ raw: declared, how: Utf8InId3v23 }) }
 			else
 				{ text: declared, repair: Missing }
-		match Id3.undo_double_utf8(first.text) {
+		match Bytes.undo_double_utf8(first.text) {
 			Ok(fixed) => { text: fixed, repair: Known({ raw: first.text, how: DoubleEncodedUtf8 }) }
 			Err(_) => first
 		}
-	}
-
-	## Text that is UTF-8 read as Latin-1 and encoded again ("JosÃ©"), undone:
-	## every character is below 0x100, some are above 0x7F, and their bytes
-	## make valid UTF-8 with a character above 0x7F.
-	undo_double_utf8 : Str -> Try(Str, [NotDouble])
-	undo_double_utf8 = |s| {
-		b = s.to_utf8()
-		if !b.any(|x| x >= 0x80) return Err(NotDouble)
-		bytes = Bytes.latin1_bytes(s) ? |_| NotDouble
-		if !bytes.any(|x| x >= 0x80) return Err(NotDouble)
-		Str.from_utf8(bytes).map_err(|_| NotDouble)
 	}
 
 	## True for frames a tag should hold once: text frames other than TXXX.
