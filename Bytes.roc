@@ -22,9 +22,17 @@ Bytes :: [].{
 	be64 : List(U8), U64 -> U64
 	be64 = |b, i| [0, 1, 2, 3, 4, 5, 6, 7].fold(0, |acc, k| U64.shl_wrap(acc, 8) + Bytes.byte(b, i + k).to_u64())
 
+	## A 16-bit little-endian number at `i`.
+	le16 : List(U8), U64 -> U64
+	le16 = |b, i| Bytes.byte(b, i + 1).to_u64() * 256 + Bytes.byte(b, i).to_u64()
+
 	## A 32-bit little-endian number at `i`.
 	le32 : List(U8), U64 -> U64
 	le32 = |b, i| [3, 2, 1, 0].fold(0, |acc, k| acc * 256 + Bytes.byte(b, i + k).to_u64())
+
+	## A 64-bit little-endian number at `i`.
+	le64 : List(U8), U64 -> U64
+	le64 = |b, i| [7, 6, 5, 4, 3, 2, 1, 0].fold(0, |acc, k| U64.shl_wrap(acc, 8) + Bytes.byte(b, i + k).to_u64())
 
 	## `a - b`, or 0 when `b` is larger.
 	sat_sub : U64, U64 -> U64
@@ -140,6 +148,8 @@ Bytes :: [].{
 
 expect Bytes.be32([0, 0, 1, 2], 0) == 258
 expect Bytes.le32([2, 1, 0, 0], 0) == 258
+expect Bytes.le16([2, 1], 0) == 258 and Bytes.le16([2], 0) == 2
+expect Bytes.le64([1, 0, 0, 0, 0, 0, 0, 0x80], 0) == 0x8000000000000001
 expect Bytes.be24([1, 0, 0], 0) == 65536
 expect Bytes.byte([1], 5) == 0
 expect Bytes.sat_sub(2, 5) == 0
