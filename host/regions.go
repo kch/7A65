@@ -54,6 +54,13 @@ const (
 	v24Format      = v24Grouped | v24Compressed | v24Encrypted | v24Unsync | v24LengthGiven
 )
 
+// The sizes of the two fixed tags at a file's end: ID3v1, and the Enhanced
+// TAG that may sit before it.
+const (
+	id3v1Size    = 128
+	enhancedSize = 227
+)
+
 // maxLyrics1 is the longest Lyrics3v1 tag: 11 bytes of "LYRICSBEGIN", 5100 of
 // lyrics and 9 of "LYRICSEND".
 const maxLyrics1 = 11 + 5100 + 9
@@ -207,22 +214,22 @@ func findRegionsWith(f io.ReaderAt, size int64, skipPictures bool) (regions []re
 	}
 
 	id3v1 := func() (bool, error) {
-		b, err := last(128)
+		b, err := last(id3v1Size)
 		if b == nil || string(b[:3]) != "TAG" {
 			return false, err
 		}
-		// An APE tag of just the wrong length has "TAG" 128 bytes from its
-		// end, inside its own "APETAGEX" header.
-		if inAPE, err := starts(end-131, "APETAGEX"); inAPE || err != nil {
+		// An APE tag of just the wrong length has "TAG" id3v1Size bytes from
+		// its end, inside its own "APETAGEX" header, 3 bytes in.
+		if inAPE, err := starts(end-id3v1Size-3, "APETAGEX"); inAPE || err != nil {
 			return false, err
 		}
-		if ok, err := take(end - 128); !ok {
+		if ok, err := take(end - id3v1Size); !ok {
 			return false, err
 		}
-		if e, err := last(227); e == nil || string(e[:4]) != "TAG+" {
+		if e, err := last(enhancedSize); e == nil || string(e[:4]) != "TAG+" {
 			return true, err
 		}
-		return take(end - 227)
+		return take(end - enhancedSize)
 	}
 	lyrics3v2 := func() (bool, error) {
 		b, err := last(15)

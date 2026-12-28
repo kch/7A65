@@ -562,27 +562,71 @@ Id3 :: [].{
 
 	# ID3v1 and Enhanced TAG
 
+	## Where a fixed field sits in its tag.
+	Span : { at : U64, len : U64 }
+
+	## The fields of an ID3v1 tag (id3.org/ID3v1). In version 1.1 a zero byte
+	## and a track number take the comment's last two bytes.
+	v1_layout : {
+		size : U64, title : Span, artist : Span, album : Span, year : Span, comment : Span,
+		v11_comment_len : U64, zero_at : U64, track_at : U64, genre_at : U64,
+	}
+	v1_layout = {
+		size: 128,
+		title: { at: 3, len: 30 },
+		artist: { at: 33, len: 30 },
+		album: { at: 63, len: 30 },
+		year: { at: 93, len: 4 },
+		comment: { at: 97, len: 30 },
+		v11_comment_len: 28,
+		zero_at: 125,
+		track_at: 126,
+		genre_at: 127,
+	}
+
+	## The genre number of an ID3v1 tag that names no genre.
+	no_genre : U64
+	no_genre = 255
+
+	## The fields of an Enhanced TAG, the "TAG+" block before an ID3v1 tag,
+	## which the ID3v1 specification leaves out.
+	enhanced_layout : {
+		size : U64, title : Span, artist : Span, album : Span, speed_at : U64,
+		genre : Span, start : Span, end : Span,
+	}
+	enhanced_layout = {
+		size: 227,
+		title: { at: 4, len: 60 },
+		artist: { at: 64, len: 60 },
+		album: { at: 124, len: 60 },
+		speed_at: 184,
+		genre: { at: 185, len: 30 },
+		start: { at: 215, len: 6 },
+		end: { at: 221, len: 6 },
+	}
+
 	read_v1 : List(U8) -> Model.Tag
 	read_v1 = |b| {
-		v11 = b.len() >= 128 and Bytes.byte(b, 125) == 0 and Bytes.byte(b, 126) != 0
-		title = Id3.v1_text(b, 3, 30)
-		artist = Id3.v1_text(b, 33, 30)
-		album = Id3.v1_text(b, 63, 30)
-		year = Id3.v1_text(b, 93, 4)
-		comment = Id3.v1_text(b, 97, if (v11) 28 else 30)
-		track = Bytes.byte(b, 126).to_u64()
-		genre_number = Bytes.byte(b, 127).to_u64()
-		genre = if (genre_number == 255) "" else Names.genre(genre_number) ?? ""
+		at = Id3.v1_layout
+		v11 = b.len() >= at.size and Bytes.byte(b, at.zero_at) == 0 and Bytes.byte(b, at.track_at) != 0
+		title = Id3.v1_text(b, at.title)
+		artist = Id3.v1_text(b, at.artist)
+		album = Id3.v1_text(b, at.album)
+		year = Id3.v1_text(b, at.year)
+		comment = Id3.v1_text(b, if (v11) { at: at.comment.at, len: at.v11_comment_len } else at.comment)
+		track = Bytes.byte(b, at.track_at).to_u64()
+		genre_number = Bytes.byte(b, at.genre_at).to_u64()
+		genre = if (genre_number == Id3.no_genre) "" else Names.genre(genre_number) ?? ""
 		plain = |id, offset, value| { id, offset, size: 0, flags: [], warnings: [], encoding: Missing, body: Field(Model.plain(value)) }
 		frames =
-			[Id3.v1_frame("title", 3, title), Id3.v1_frame("artist", 33, artist), Id3.v1_frame("album", 63, album), Id3.v1_frame("year", 93, year), Id3.v1_frame("comment", 97, comment)]
-				.concat(if (v11) [plain("track", 126, track.to_str())] else [])
-				.append(plain("genre", 127, if (genre_number == 255) "" else "${genre_number.to_str()} ${if (genre == "") "Unknown" else genre}"))
+			[Id3.v1_frame("title", at.title.at, title), Id3.v1_frame("artist", at.artist.at, artist), Id3.v1_frame("album", at.album.at, album), Id3.v1_frame("year", at.year.at, year), Id3.v1_frame("comment", at.comment.at, comment)]
+				.concat(if (v11) [plain("track", at.track_at, track.to_str())] else [])
+				.append(plain("genre", at.genre_at, if (genre_number == Id3.no_genre) "" else "${genre_number.to_str()} ${if (genre == "") "Unknown" else genre}"))
 		{
 			kind: Id3v1({ track: v11 }),
 			size: b.len(),
 			flags: [],
-			warnings: if (b.len() < 128) ["ID3v1 tag is ${b.len().to_str()} bytes, not 128"] else [],
+			warnings: if (b.len() < at.size) ["ID3v1 tag is ${b.len().to_str()} bytes, not ${at.size.to_str()}"] else [],
 			frames,
 			clean: {
 				..Model.empty_clean,
@@ -601,33 +645,34 @@ Id3 :: [].{
 	## ID3v1 tag's 30, plus a free-text genre, a speed and start and end times.
 	read_enhanced : List(U8) -> Model.Tag
 	read_enhanced = |b| {
-		title = Id3.v1_text(b, 4, 60)
-		artist = Id3.v1_text(b, 64, 60)
-		album = Id3.v1_text(b, 124, 60)
-		speed = match Bytes.byte(b, 184) {
+		at = Id3.enhanced_layout
+		title = Id3.v1_text(b, at.title)
+		artist = Id3.v1_text(b, at.artist)
+		album = Id3.v1_text(b, at.album)
+		speed = match Bytes.byte(b, at.speed_at) {
 			1 => "slow"
 			2 => "medium"
 			3 => "fast"
 			4 => "hardcore"
 			_ => ""
 		}
-		genre = Id3.v1_text(b, 185, 30)
-		start = Id3.v1_text(b, 215, 6)
-		end = Id3.v1_text(b, 221, 6)
+		genre = Id3.v1_text(b, at.genre)
+		start = Id3.v1_text(b, at.start)
+		end = Id3.v1_text(b, at.end)
 		plain = |id, offset, value| { id, offset, size: 0, flags: [], warnings: [], encoding: Missing, body: Field(Model.plain(value)) }
 		{
 			kind: EnhancedTag,
 			size: b.len(),
 			flags: [],
-			warnings: if (b.len() < 227) ["Enhanced TAG is ${b.len().to_str()} bytes, not 227"] else [],
+			warnings: if (b.len() < at.size) ["Enhanced TAG is ${b.len().to_str()} bytes, not ${at.size.to_str()}"] else [],
 			frames: [
-				Id3.v1_frame("title", 4, title),
-				Id3.v1_frame("artist", 64, artist),
-				Id3.v1_frame("album", 124, album),
-				plain("speed", 184, speed),
-				Id3.v1_frame("genre", 185, genre),
-				Id3.v1_frame("start", 215, start),
-				Id3.v1_frame("end", 221, end),
+				Id3.v1_frame("title", at.title.at, title),
+				Id3.v1_frame("artist", at.artist.at, artist),
+				Id3.v1_frame("album", at.album.at, album),
+				plain("speed", at.speed_at, speed),
+				Id3.v1_frame("genre", at.genre.at, genre),
+				Id3.v1_frame("start", at.start.at, start),
+				Id3.v1_frame("end", at.end.at, end),
 			],
 			clean: {
 				..Model.empty_clean,
@@ -644,9 +689,9 @@ Id3 :: [].{
 	## repaired as in ID3v2. A field cut at its fixed width can end partway
 	## through a UTF-8 character, which would make the rest look like
 	## Windows-1252, so a cut-off character at the end is dropped first.
-	v1_text : List(U8), U64, U64 -> Model.TextValue
-	v1_text = |b, start, len| {
-		field = b.sublist({ start, len }).keep_until(|x| x == 0)
+	v1_text : List(U8), Span -> Model.TextValue
+	v1_text = |b, { at, len }| {
+		field = b.sublist({ start: at, len }).keep_until(|x| x == 0)
 		# Only a field that fills its width can have been cut.
 		whole = if (field.len() == len) Id3.whole_utf8(field) else field
 		checked = Id3.decode_checked(whole, 0, 3)
