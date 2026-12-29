@@ -85,6 +85,9 @@ Two ideas shape the code, in Roc and in Go alike:
   evaluates those at compile time, and a `crash` in one is a compile
   error, so a table that breaks one doesn't build. Nothing imports it;
   `build.sh` checks it on its own. A new fixed table gets its checks here.
+- `main.roc`: a package listing the parser modules, for apps in other
+  directories, the fuzz targets in `fuzz/`. `app.roc` imports the modules
+  directly. A new module goes in its list.
 
 Every parser turns damage into a warning on the frame or tag and carries on.
 A parser must never crash on any input: every read is bounds-checked, and
