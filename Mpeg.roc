@@ -531,9 +531,11 @@ Mpeg :: [].{
 	}
 
 	## The bits per second of `bytes` holding `frames` frames of `samples`
-	## samples at `sample_rate`. It has no annotation so that roc-star's
-	## `Solve` can run it on terms: `fuzz/fuzz.roc` proves that it neither
-	## overflows nor divides by zero for every count an info frame can give.
+	## samples at `sample_rate`. Generic over its number type, so that it
+	## runs on `U64` here and on roc-star's `Solve.Uint` terms in
+	## `fuzz/fuzz.roc`, which proves that it neither overflows nor divides by
+	## zero for every count an info frame can give.
+	average_rate : a, a, a, a -> a where [a.times : a, a -> a, a.div_trunc_by : a, a -> a, a.from_numeral : Numeral -> Try(a, [InvalidNumeral(Str)])]
 	average_rate = |bytes, frames, samples, sample_rate| bytes * 8 * sample_rate // (frames * samples)
 
 	## What a stream's info frame counts when the audio runs past it or ends
