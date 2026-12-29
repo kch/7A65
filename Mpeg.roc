@@ -526,9 +526,15 @@ Mpeg :: [].{
 	## are more than 0.
 	claim_rate : Model.MpegHeader, Model.InfoCount -> U64
 	claim_rate = |h, { frames, bytes, .. }| {
-		rate = bytes * 8 * h.sample_rate // (frames * Mpeg.samples_per_frame(h))
+		rate = Mpeg.average_rate(bytes, frames, Mpeg.samples_per_frame(h), h.sample_rate)
 		if (rate >= Mpeg.lowest_kbps * 1000) rate else h.kbps * 1000
 	}
+
+	## The bits per second of `bytes` holding `frames` frames of `samples`
+	## samples at `sample_rate`. It has no annotation so that roc-star's
+	## `Solve` can run it on terms: `fuzz/fuzz.roc` proves that it neither
+	## overflows nor divides by zero for every count an info frame can give.
+	average_rate = |bytes, frames, samples, sample_rate| bytes * 8 * sample_rate // (frames * samples)
 
 	## What a stream's info frame counts when the audio runs past it or ends
 	## short of it, and by how many bytes of the audio's from the first

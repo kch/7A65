@@ -39,4 +39,8 @@ module, from the minimized input. Corpus, reports and the binary are
 ignored by git.
 
 `roc test fuzz.roc` checks that the seeds reach their parsers, with every
-parser module's tests.
+parser module's tests, and runs the proof at its end: roc-star's `Solve`
+shows that `Mpeg.average_rate` neither overflows nor divides by zero for
+any input the parser can give it. It takes about a second. Solve runs on
+terms, so a function it proves takes no type annotation, which leaves
+it generic over `U64` and Solve's numbers.

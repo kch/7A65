@@ -7,6 +7,7 @@ app [target] {
 # what they write is JSON. See fuzz/README.md for running them.
 
 import star.Fuzz
+import star.Solve
 import tags.Audio
 import tags.Model
 import tags.Mpeg
@@ -284,3 +285,19 @@ reads_title = |b| {
 	t.warnings.is_empty() and t.clean.title == Known("Title")
 }
 
+# Proofs
+
+# The average bit rate of what an info frame counts never overflows or
+# divides by zero, for every frame count its 32 bits can give but 0, which
+# `Mpeg.stream` refuses, every byte count up to 1 TB (its 32 bits, or the
+# audio's size), and every frame's samples and sample rate. About a second
+# on the default backend; --opt=speed spends some 80 s compiling Solve.
+expect Solve.prove(
+	{
+		bytes: Solve.uint_in(64, 0, 1_099_511_627_776),
+		frames: Solve.uint_in(64, 1, 4_294_967_295),
+		samples: Solve.uint_in(64, 384, 1152),
+		sample_rate: Solve.uint_in(64, 8000, 48000),
+	}.Solve,
+	|v| Mpeg.average_rate(v.bytes, v.frames, v.samples, v.sample_rate).gte(0),
+) == Ok(Proved)
