@@ -1,3 +1,7 @@
 /tags
 /lib/
 host/roc_archive.go
+/fuzz/fuzz-tags
+/fuzz/corpus/
+/fuzz/.roc-fuzz/
+/fuzz/*_baseline.json

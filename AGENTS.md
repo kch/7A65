@@ -232,6 +232,9 @@ shadowing included, so a local can't reuse a name from an outer scope.
 - Go: `host/main_test.go` builds synthetic files with every kind of tag and
   checks the whole command, including exit codes, the views, stdin lists,
   cover modes, and that every Roc allocation is released.
+- Fuzzing: `./fuzz.sh` builds the targets in `fuzz/` on roc-star and runs
+  each for a minute; `fuzz/README.md` says what they check. Not part of
+  `build.sh`, as the fuzz build alone takes about 20 s.
 - Real files: keep a list of files that cover the odd cases and compare
   `./tags --json` before and after a change with `jq -S -c` on each line.
   An unchanged output is the bar for any refactor.
