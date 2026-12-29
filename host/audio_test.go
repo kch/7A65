@@ -108,7 +108,7 @@ func TestJoinedAudio(t *testing.T) {
 		t.Errorf("--check: exit %d, %q", code, out.String())
 	}
 	code := run([]string{"--check", "--notes", path}, &out, &errs, false)
-	if want := "note: audio runs 81.9 KB (about 5 s) past what its info frame counts (0:07.8), maybe a joined file"; code != 0 || !strings.Contains(out.String(), want) {
+	if want := "note: audio runs 81.9 KB past what its info frame counts (0:07.8), maybe a joined file"; code != 0 || !strings.Contains(out.String(), want) {
 		t.Errorf("--check --notes: exit %d, %q", code, out.String())
 	}
 	out.Reset()
@@ -154,15 +154,16 @@ func TestPastInfoAudio(t *testing.T) {
 	if !strings.Contains(out.String(), `"frames":300,"duration_ms":7837,"how":"counted","info_frame":{"frames":10,"bytes":4587,"duration_ms":261,"bytes_past":120930}}`) {
 		t.Errorf("deep JSON:\n%s", out.String())
 	}
-	// The time past the count is at the info frame's average bit rate, or
-	// with --deep from the frames walked.
+	// The time past the count is given only from the frames walked, with
+	// --deep: audio past the count can be another encode, at a bit rate the
+	// info frame doesn't know.
 	for _, c := range []struct {
-		args []string
-		secs string
-	}{{[]string{"--check", "--notes", path}, "7"}, {[]string{"--check", "--notes", "--deep", path}, "8"}} {
+		args  []string
+		about string
+	}{{[]string{"--check", "--notes", path}, ""}, {[]string{"--check", "--notes", "--deep", path}, " (about 8 s)"}} {
 		out.Reset()
 		run(c.args, &out, &errs, false)
-		if want := "note: audio runs 118.1 KB (about " + c.secs + " s) past what its info frame counts (0:00.3), maybe a joined file"; !strings.Contains(out.String(), want) {
+		if want := "note: audio runs 118.1 KB" + c.about + " past what its info frame counts (0:00.3), maybe a joined file"; !strings.Contains(out.String(), want) {
 			t.Errorf("%v: %q", c.args, out.String())
 		}
 	}

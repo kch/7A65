@@ -415,7 +415,14 @@ func miscountText(s Audio) string {
 	if info.BytesShort > 0 {
 		return "audio ends " + bytesText(info.BytesShort) + about(info.DurationMS, s.DurationMS) + " short of what its info frame counts" + counts + ", maybe a cut download"
 	}
-	return "audio runs " + bytesText(info.BytesPast) + about(s.DurationMS, info.DurationMS) + " past what its info frame counts" + counts + ", maybe a joined file"
+	// The time past the count is known only when the frames were walked:
+	// audio after the count is often another encode, at a bit rate the
+	// info frame's average says nothing about.
+	past := ""
+	if s.How == "counted" {
+		past = about(s.DurationMS, info.DurationMS)
+	}
+	return "audio runs " + bytesText(info.BytesPast) + past + " past what its info frame counts" + counts + ", maybe a joined file"
 }
 
 // roughLength is a length in milliseconds to the nearest second: "14 s"
